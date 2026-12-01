@@ -329,18 +329,19 @@ $$
 从这些位置按优先级加载：
 
 ```text
-.claude/skills/<name>/SKILL.md
+.agents/skills/<name>/SKILL.md
 ./skills/<name>/SKILL.md
-~/.claude/skills/<name>/SKILL.md
+~/.agents/skills/<name>/SKILL.md
+~/.bash-agent/skills/<name>/SKILL.md
 ```
 
 三层机制：`skill-index`（摘要）→ `selected-skills`（完整加载）→ `Skill` tool（按需读取）。
 
 ## Instruction Files
 
-每个作用域加载优先级最高的一个：`AGENTS.md` > `AGENT.md` > `CLAUDE.md` > `.claude/CLAUDE.md`
+每个作用域加载 `AGENTS.md`。全局（`~/.agents/AGENTS.md` 与 `~/.bash-agent/AGENTS.md`，都存在则都注入）和项目（`./AGENTS.md`）。
 
-作用域：全局（`~/.bash-agent/`）和项目（当前目录）。
+作用域：全局（`~/.agents/`、`~/.bash-agent/`）和项目（当前目录）。
 
 ## 文档
 

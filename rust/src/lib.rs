@@ -1355,15 +1355,17 @@ pub mod prompt {
         }
 
         fn build_instruction_files_section(&self) -> Result<Option<String>> {
-            let global_file = find_instruction_file_in_dir(&self.home.join(".bash-agent"));
             let project_file = find_instruction_file_in_dir(&self.cwd);
             let mut out = Vec::new();
-            if let Some(f) = global_file {
-                out.push(wrap_section(
-                    "instruction-file",
-                    &trim_trailing_newlines(fs::read_to_string(f)?),
-                    Some("global"),
-                ));
+            // 用户级: BASH_AGENT_HOME 下 .agents 与 .bash-agent 各自读取，存在则都注入
+            for global_dir in [".agents", ".bash-agent"] {
+                if let Some(f) = find_instruction_file_in_dir(&self.home.join(global_dir)) {
+                    out.push(wrap_section(
+                        "instruction-file",
+                        &trim_trailing_newlines(fs::read_to_string(f)?),
+                        Some("global"),
+                    ));
+                }
             }
             if let Some(f) = project_file {
                 out.push(wrap_section(
@@ -1428,7 +1430,7 @@ pub mod prompt {
             for skill in &self.skills {
                 let Some(skill_file) = find_skill_file(&bases, skill) else {
                     return Err(anyhow::anyhow!(
-                        "skill not found: {skill} (expected .claude/skills/{skill}/SKILL.md or ~/.claude/skills/{skill}/SKILL.md)"
+                        "skill not found: {skill} (expected .agents/skills/{skill}/SKILL.md or ~/.agents/skills/{skill}/SKILL.md)"
                     ));
                 };
                 let content = trim_trailing_newlines(fs::read_to_string(&skill_file)?);
@@ -1499,7 +1501,7 @@ pub mod prompt {
 
     fn find_skill_base_dirs(cwd: &Path, home: &Path) -> Vec<PathBuf> {
         let mut out = Vec::new();
-        let project = cwd.join(".claude/skills");
+        let project = cwd.join(".agents/skills");
         if project.is_dir() {
             out.push(project);
         }
@@ -1507,9 +1509,13 @@ pub mod prompt {
         if project_dev.is_dir() {
             out.push(project_dev);
         }
-        let global = home.join(".claude/skills");
+        let global = home.join(".agents/skills");
         if global.is_dir() {
             out.push(global);
+        }
+        let global_bash = home.join(".bash-agent/skills");
+        if global_bash.is_dir() {
+            out.push(global_bash);
         }
         out
     }
@@ -1531,9 +1537,6 @@ pub mod prompt {
     fn find_instruction_file_in_dir(dir: &Path) -> Option<PathBuf> {
         let candidates = [
             dir.join("AGENTS.md"),
-            dir.join("AGENT.md"),
-            dir.join("CLAUDE.md"),
-            dir.join(".claude/CLAUDE.md"),
         ];
         candidates.into_iter().find(|p| p.is_file())
     }

@@ -2207,7 +2207,7 @@ static const char *detect_locale(void) {
 /* 在 dir 下查找指令文件，返回路径（需 free） */
 static char *find_instruction_file(const char *dir) {
     const char *candidates[] = {
-        "AGENTS.md", "AGENT.md", "CLAUDE.md", ".claude/CLAUDE.md", NULL
+        "AGENTS.md", NULL
     };
     for (int i = 0; candidates[i]; i++) {
         char *path = util_path_join(dir, candidates[i]);
@@ -2276,16 +2276,18 @@ static void extract_skill_summary(const char *md, StrBuf *out) {
 
 /* 扫描 skill 目录列表（去重），构建 skill-index */
 static void build_skill_index(StrBuf *index, const char *cwd, const char *home) {
-    /* 搜索路径 */
-    char *dirs[4];
+    /* 搜索路径: cwd/.agents/skills, cwd/skills, home/.agents/skills, home/.bash-agent/skills */
+    char *dirs[5];
     int dcount = 0;
     {
-        char *p = util_path_join(cwd, ".claude/skills");
+        char *p = util_path_join(cwd, ".agents/skills");
         dirs[dcount++] = p;
         p = util_path_join(cwd, "skills");
         dirs[dcount++] = p;
         if (home && home[0]) {
-            p = util_path_join(home, ".claude/skills");
+            p = util_path_join(home, ".agents/skills");
+            dirs[dcount++] = p;
+            p = util_path_join(home, ".bash-agent/skills");
             dirs[dcount++] = p;
         }
         dirs[dcount] = NULL;
@@ -2339,16 +2341,18 @@ static void build_skill_index(StrBuf *index, const char *cwd, const char *home) 
 
 /* 加载 skill 内容，替换 ${BASH_AGENT_SKILL_DIR}，返回需 free 的字符串 */
 static char *load_skill_content(const char *skill_name, const char *cwd, const char *home, char **out_skill_dir) {
-    /* 搜索路径 */
-    char *dirs[4];
+    /* 搜索路径: cwd/.agents/skills, cwd/skills, home/.agents/skills, home/.bash-agent/skills */
+    char *dirs[5];
     int dcount = 0;
     {
-        char *p = util_path_join(cwd, ".claude/skills");
+        char *p = util_path_join(cwd, ".agents/skills");
         dirs[dcount++] = p;
         p = util_path_join(cwd, "skills");
         dirs[dcount++] = p;
         if (home && home[0]) {
-            p = util_path_join(home, ".claude/skills");
+            p = util_path_join(home, ".agents/skills");
+            dirs[dcount++] = p;
+            p = util_path_join(home, ".bash-agent/skills");
             dirs[dcount++] = p;
         }
         dirs[dcount] = NULL;
@@ -2467,20 +2471,23 @@ char *agent_build_prompt(Agent *agent) {
     {
         StrBuf ifiles;
         sb_init(&ifiles);
-        /* 全局: $HOME/.bash-agent/ */
+        /* 全局: $HOME/.agents/ 与 $HOME/.bash-agent/（都存在则都注入） */
         {
-            StrBuf global_dir;
-            sb_init(&global_dir);
-            sb_appendf(&global_dir, "%s/.bash-agent", agent->home);
-            char *gf = find_instruction_file(global_dir.data);
-            sb_free(&global_dir);
-            if (gf) {
-                char *gc = util_read_file(gf);
-                free(gf);
-                if (gc && gc[0]) {
-                    prompt_append_section(&ifiles, "instruction-file", gc, "global");
+            const char *global_subdirs[] = { ".agents", ".bash-agent", NULL };
+            for (int gi = 0; global_subdirs[gi]; gi++) {
+                StrBuf global_dir;
+                sb_init(&global_dir);
+                sb_appendf(&global_dir, "%s/%s", agent->home, global_subdirs[gi]);
+                char *gf = find_instruction_file(global_dir.data);
+                sb_free(&global_dir);
+                if (gf) {
+                    char *gc = util_read_file(gf);
+                    free(gf);
+                    if (gc && gc[0]) {
+                        prompt_append_section(&ifiles, "instruction-file", gc, "global");
+                    }
+                    free(gc);
                 }
-                free(gc);
             }
         }
         /* 项目: $CWD/ */

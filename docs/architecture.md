@@ -473,11 +473,12 @@ system prompt 首尾都是语言约束，中间内容无论多长、是否变化
 
 ### 4. Skills
 
-skills 当前按以下优先级读取：
+skills 当前按以下优先级读取（多个目录合并去重为一份索引）：
 
-1. `<当前项目>/.claude/skills/<name>/SKILL.md`
+1. `<当前项目>/.agents/skills/<name>/SKILL.md`
 2. `<当前项目>/skills/<name>/SKILL.md`
-3. `<用户 Home>/.claude/skills/<name>/SKILL.md`
+3. `<用户 Home>/.agents/skills/<name>/SKILL.md`
+4. `<用户 Home>/.bash-agent/skills/<name>/SKILL.md`
 
 策略分两层：
 

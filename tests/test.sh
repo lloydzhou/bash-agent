@@ -854,7 +854,7 @@ PY
 # Test 13: Skill injection
 test_agent_skill_injection() {
     local skill_dir skill_file
-    skill_dir="$ROOT_DIR/.claude/skills/test-skill"
+    skill_dir="$ROOT_DIR/.agents/skills/test-skill"
     skill_file="$skill_dir/SKILL.md"
     mkdir -p "$skill_dir"
     cat > "$skill_file" <<'EOF'
@@ -885,7 +885,7 @@ EOF
 test_agent_skill_index() {
     info "Test 14: Agent.sh skill index"
     local skill_dir skill_file output
-    skill_dir="$ROOT_DIR/.claude/skills/test-skill-index"
+    skill_dir="$ROOT_DIR/.agents/skills/test-skill-index"
     skill_file="$skill_dir/SKILL.md"
     mkdir -p "$skill_dir"
     cat > "$skill_file" <<'EOF'
@@ -907,7 +907,7 @@ EOF
 test_agent_skill_tool() {
     info "Test 14b: Agent.sh Skill tool"
     local skill_dir skill_file output
-    skill_dir="$ROOT_DIR/.claude/skills/test-skill-tool"
+    skill_dir="$ROOT_DIR/.agents/skills/test-skill-tool"
     skill_file="$skill_dir/SKILL.md"
     mkdir -p "$skill_dir"
     cat > "$skill_file" <<'EOF'
@@ -929,7 +929,7 @@ test_agent_instruction_files() {
     info "Test 15: Agent.sh instruction file injection"
     local home_dir global_dir project_file output
     home_dir=$(mktemp -d)
-    global_dir="$home_dir/.bash-agent"
+    global_dir="$home_dir/.agents"
     project_file="$ROOT_DIR/AGENTS.md"
     mkdir -p "$global_dir"
     cat > "$global_dir/AGENTS.md" <<'EOF'

@@ -388,15 +388,20 @@ func (a *Agent) findSkillDirs() []string {
 	cwd := mustGetwd()
 	home := os.Getenv("HOME")
 
-	if dirExists(cwd + "/.claude/skills") {
-		dirs = append(dirs, cwd+"/.claude/skills")
+	// 项目: $CWD/.agents/skills, $CWD/skills
+	if dirExists(cwd + "/.agents/skills") {
+		dirs = append(dirs, cwd+"/.agents/skills")
 	}
 	if dirExists(cwd + "/skills") {
 		dirs = append(dirs, cwd+"/skills")
 	}
+	// 全局: $HOME/.agents/skills, $HOME/.bash-agent/skills
 	if home != "" {
-		if dirExists(home + "/.claude/skills") {
-			dirs = append(dirs, home+"/.claude/skills")
+		if dirExists(home + "/.agents/skills") {
+			dirs = append(dirs, home+"/.agents/skills")
+		}
+		if dirExists(home + "/.bash-agent/skills") {
+			dirs = append(dirs, home+"/.bash-agent/skills")
 		}
 	}
 	return dirs
@@ -452,9 +457,6 @@ func (a *Agent) loadSkillContent(name string) (string, error) {
 func findInstructionFile(dir string) string {
 	candidates := []string{
 		dir + "/AGENTS.md",
-		dir + "/AGENT.md",
-		dir + "/CLAUDE.md",
-		dir + "/.claude/CLAUDE.md",
 	}
 	for _, c := range candidates {
 		if fileExists(c) {
@@ -469,12 +471,14 @@ func (a *Agent) buildInstructionsSection() string {
 	var sections strings.Builder
 	home := os.Getenv("HOME")
 
-	// 全局: ~/.bash-agent/AGENTS.md 等
+	// 全局: $HOME/.agents/AGENTS.md 与 $HOME/.bash-agent/AGENTS.md（都存在则都注入）
 	if home != "" {
-		if f := findInstructionFile(home + "/.bash-agent"); f != "" {
-			data, err := os.ReadFile(f)
-			if err == nil {
-				UtilAppendSection(&sections, "instruction-file", string(data), "global")
+		for _, sub := range []string{".agents", ".bash-agent"} {
+			if f := findInstructionFile(home + "/" + sub); f != "" {
+				data, err := os.ReadFile(f)
+				if err == nil {
+					UtilAppendSection(&sections, "instruction-file", string(data), "global")
+				}
 			}
 		}
 	}
@@ -597,12 +601,8 @@ func (a *Agent) HandlePlanClear() (string, error) {
 }
 
 func (a *Agent) LoadSkill(name string) (string, error) {
-	paths := []string{
-		".claude/skills/" + name + "/SKILL.md",
-		os.Getenv("HOME") + "/.claude/skills/" + name + "/SKILL.md",
-	}
-	for _, p := range paths {
-		data, err := os.ReadFile(p)
+	for _, base := range a.findSkillDirs() {
+		data, err := os.ReadFile(base + "/" + name + "/SKILL.md")
 		if err == nil {
 			return string(data), nil
 		}

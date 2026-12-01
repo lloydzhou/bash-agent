@@ -201,17 +201,17 @@ func UtilFindSkillDirs() []string {
 	cwd, _ := os.Getwd()
 	home, _ := os.UserHomeDir()
 
-	for _, base := range []string{cwd, cwd + "/.."} {
-		abs, _ := filepath.Abs(base)
-		if dir := filepath.Join(abs, ".claude", "skills"); dirExists(dir) {
-			dirs = append(dirs, dir)
-		}
-		if dir := filepath.Join(abs, "skills"); dirExists(dir) {
-			dirs = append(dirs, dir)
-		}
+	if dir := filepath.Join(cwd, ".agents", "skills"); dirExists(dir) {
+		dirs = append(dirs, dir)
+	}
+	if dir := filepath.Join(cwd, "skills"); dirExists(dir) {
+		dirs = append(dirs, dir)
 	}
 	if home != "" {
-		if dir := filepath.Join(home, ".claude", "skills"); dirExists(dir) {
+		if dir := filepath.Join(home, ".agents", "skills"); dirExists(dir) {
+			dirs = append(dirs, dir)
+		}
+		if dir := filepath.Join(home, ".bash-agent", "skills"); dirExists(dir) {
 			dirs = append(dirs, dir)
 		}
 	}
@@ -273,16 +273,13 @@ func UtilBuildSkillsSection(skillNames []string) string {
 	return strings.TrimRight(output.String(), "\n")
 }
 
-// UtilFindInstructionFile 查找指令文件（AGENTS.md, AGENT.md, CLAUDE.md, .claude/CLAUDE.md）
+// UtilFindInstructionFile 查找指令文件（AGENTS.md）
 func UtilFindInstructionFile(dir string) (string, error) {
 	if dir == "" || !dirExists(dir) {
 		return "", fmt.Errorf("directory not found: %s", dir)
 	}
 	candidates := []string{
 		filepath.Join(dir, "AGENTS.md"),
-		filepath.Join(dir, "AGENT.md"),
-		filepath.Join(dir, "CLAUDE.md"),
-		filepath.Join(dir, ".claude", "CLAUDE.md"),
 	}
 	for _, c := range candidates {
 		if fileExists(c) {
@@ -298,10 +295,13 @@ func UtilBuildInstructionsSection() string {
 	home, _ := os.UserHomeDir()
 	cwd, _ := os.Getwd()
 
+	// 全局: $HOME/.agents/AGENTS.md 与 $HOME/.bash-agent/AGENTS.md（都存在则都注入）
 	if home != "" {
-		if f, err := UtilFindInstructionFile(filepath.Join(home, ".bash-agent")); err == nil {
-			if content, err := os.ReadFile(f); err == nil {
-				UtilAppendSection(&output, "instruction-file", string(content), "global")
+		for _, sub := range []string{".agents", ".bash-agent"} {
+			if f, err := UtilFindInstructionFile(filepath.Join(home, sub)); err == nil {
+				if content, err := os.ReadFile(f); err == nil {
+					UtilAppendSection(&output, "instruction-file", string(content), "global")
+				}
 			}
 		}
 	}
