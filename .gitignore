@@ -1,4 +1,5 @@
 .claude
+.agents
 /go/.gocache/
 /go/.gomodcache/
 /rust/target/

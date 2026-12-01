@@ -316,18 +316,19 @@ With Claude Sonnet 4 (compacting 45K tokens of history):
 Loaded from these locations (highest priority first):
 
 ```text
-.claude/skills/<name>/SKILL.md
+.agents/skills/<name>/SKILL.md
 ./skills/<name>/SKILL.md
-~/.claude/skills/<name>/SKILL.md
+~/.agents/skills/<name>/SKILL.md
+~/.bash-agent/skills/<name>/SKILL.md
 ```
 
 Three-layer mechanism: `skill-index` (summary) → `selected-skills` (full load) → `Skill` tool (on-demand read).
 
 ## Instruction Files
 
-Per scope, loads the highest-priority file: `AGENTS.md` > `AGENT.md` > `CLAUDE.md` > `.claude/CLAUDE.md`
+Loads `AGENTS.md` per scope. Global (`~/.agents/AGENTS.md` and `~/.bash-agent/AGENTS.md`, both injected if present) and project (`./AGENTS.md`).
 
-Scopes: global (`~/.bash-agent/`) and project (current directory).
+Scopes: global (`~/.agents/`, `~/.bash-agent/`) and project (current directory).
 
 ## Documentation
 

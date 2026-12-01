@@ -192,9 +192,10 @@ util_find_skill_dirs() {
     local cwd home
     cwd="${PWD:-$(pwd)}"
     home="${HOME:-}"
-    [[ -d "$cwd/.claude/skills" ]] && printf '%s\n' "$cwd/.claude/skills"
+    [[ -d "$cwd/.agents/skills" ]] && printf '%s\n' "$cwd/.agents/skills"
     [[ -d "$cwd/skills" ]] && printf '%s\n' "$cwd/skills"
-    [[ -n "$home" && -d "$home/.claude/skills" ]] && printf '%s\n' "$home/.claude/skills"
+    [[ -n "$home" && -d "$home/.agents/skills" ]] && printf '%s\n' "$home/.agents/skills"
+    [[ -n "$home" && -d "$home/.bash-agent/skills" ]] && printf '%s\n' "$home/.bash-agent/skills"
 }
 
 util_load_skill_content() {
@@ -235,7 +236,7 @@ util_build_skills_section() {
     local output="" skill_name skill_content
     [[ ${#SKILL_NAMES[@]} -ne 0 ]] || return 0
     for skill_name in "${SKILL_NAMES[@]}"; do
-        skill_content=$(util_load_skill_content "$skill_name") || util_die "Skill not found: $skill_name (expected .claude/skills/$skill_name/SKILL.md or ~/.claude/skills/$skill_name/SKILL.md)"
+        skill_content=$(util_load_skill_content "$skill_name") || util_die "Skill not found: $skill_name (expected .agents/skills/$skill_name/SKILL.md or ~/.agents/skills/$skill_name/SKILL.md)"
         util_append_section output "skill" "$skill_content" "$skill_name"
     done
     printf '%s' "${output%$'\n'}"
@@ -245,10 +246,7 @@ util_find_instruction_file() {
     local dir="$1" candidate
     [[ -n "$dir" && -d "$dir" ]] || return 1
     for candidate in \
-        "$dir/AGENTS.md" \
-        "$dir/AGENT.md" \
-        "$dir/CLAUDE.md" \
-        "$dir/.claude/CLAUDE.md"
+        "$dir/AGENTS.md"
     do
         [[ ! -f "$candidate" ]] || { printf '%s' "$candidate"; return 0; }
     done
@@ -256,11 +254,14 @@ util_find_instruction_file() {
 }
 
 util_build_instructions_section() {
-    local output="" global_file project_file global_content project_content
-    global_file=$(util_find_instruction_file "${HOME}/.bash-agent" 2>/dev/null || true)
+    local output="" global_file project_file global_content project_content sub
+    # 全局: $HOME/.agents/AGENTS.md 与 $HOME/.bash-agent/AGENTS.md（都存在则都注入）
+    for sub in .agents .bash-agent; do
+        global_file=$(util_find_instruction_file "${HOME}/$sub" 2>/dev/null || true)
+        if [[ -n "$global_file" ]]; then global_content=$(<"$global_file") || { return 1; }; util_append_section output "instruction-file" "$global_content" "global"; fi
+    done
     project_file=$(util_find_instruction_file "${PWD:-$(pwd)}" 2>/dev/null || true)
 
-    if [[ -n "$global_file" ]]; then global_content=$(<"$global_file") || return 1; util_append_section output "instruction-file" "$global_content" "global"; fi
     if [[ -n "$project_file" ]]; then project_content=$(<"$project_file") || return 1; util_append_section output "instruction-file" "$project_content" "project"; fi
     printf '%s' "${output%$'\n'}"
 }
@@ -1426,7 +1427,7 @@ Options:
   --vision [on]          Native PNG attachments (default: off; AGENT_VISION)
   --max-tokens N          Max output tokens (default: 16384)
   --tool-timeout N        Tool execution timeout in seconds (default: 600)
-  --skill NAME            Load a skill from .claude/skills/NAME/SKILL.md (fallback: ~/.claude/skills)
+  --skill NAME            Load a skill from .agents/skills/NAME/SKILL.md (fallback: ~/.agents/skills)
   --max-turns N           Max agent turns (default: 1000)
   --goal TEXT             Goal-driven mode: loop until the judge outputs GOAL_DONE (bypasses --max-turns)
   --max-context N         Max context tokens before compact (default: 200000; supports k/m)

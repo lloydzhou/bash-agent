@@ -201,7 +201,7 @@ fn print_usage() {
         "  --thinking MODE         Thinking mode: adaptive|enabled|disabled (default: adaptive)"
     );
     println!(
-        "  --skill NAME            Load skill from .claude/skills/NAME/SKILL.md (fallback: ~/.claude/skills)"
+        "  --skill NAME            Load skill from .agents/skills/NAME/SKILL.md (fallback: ~/.agents/skills)"
     );
     println!("  --max-turns N           Max agent turns (default: 500)");
     println!("  --max-context N         Max stored context bytes before compact (default: 200000)");

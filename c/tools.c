@@ -922,8 +922,8 @@ static ToolResult tool_skill(const char *input_json, const char *home, const cha
         r.exit_code = 1;
         return r;
     }
-    /* 搜索路径: .claude/skills/NAME/SKILL.md, skills/NAME/SKILL.md, ~/.claude/skills/NAME/SKILL.md */
-    const char *search_paths[] = { ".claude/skills", "skills", NULL };
+    /* 搜索路径: .agents/skills/NAME/SKILL.md, skills/NAME/SKILL.md, ~/.agents/skills/NAME/SKILL.md, ~/.bash-agent/skills/NAME/SKILL.md */
+    const char *search_paths[] = { ".agents/skills", "skills", NULL };
     char *content = NULL;
     for (int d = 0; search_paths[d]; d++) {
         StrBuf sp;
@@ -934,11 +934,14 @@ static ToolResult tool_skill(const char *input_json, const char *home, const cha
         if (content) break;
     }
     if (!content) {
-        StrBuf sp;
-        sb_init(&sp);
-        sb_appendf(&sp, "%s/.claude/skills/%s/SKILL.md", home, name);
-        content = util_read_file(sp.data);
-        sb_free(&sp);
+        const char *home_paths[] = { ".agents/skills", ".bash-agent/skills", NULL };
+        for (int d = 0; home_paths[d] && !content; d++) {
+            StrBuf sp;
+            sb_init(&sp);
+            sb_appendf(&sp, "%s/%s/%s/SKILL.md", home, home_paths[d], name);
+            content = util_read_file(sp.data);
+            sb_free(&sp);
+        }
     }
     if (content && content[0]) {
         StrBuf buf;
