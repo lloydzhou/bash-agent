@@ -4,6 +4,24 @@
 
 ---
 
+## [4.5.1] - 2026-12-01
+
+> **Skills 与指令文件切换到 `.agents`（#119）**：彻底移除 `.claude` 相关查找逻辑，四运行时统一改为 `.agents` 目录约定；`AGENTS.md` 成为唯一的指令文件候选名，项目级与用户级同时注入。
+
+### Changed
+
+- **Skills 搜索路径改为 `.agents`（四运行时同步）**：由原来的 `cwd/.claude/skills`、`cwd/skills`、`~/.claude/skills` 改为 `cwd/.agents/skills`、`cwd/skills`、`$BASH_AGENT_HOME/.agents/skills`、`$BASH_AGENT_HOME/.bash-agent/skills`，多目录合并去重为一份 skill-index，`find_skill_file` 按目录顺序命中第一个 `SKILL.md`。保留普通 `skills/` 目录与 `.bash-agent/` 会话存储目录。改动覆盖 Bash `util_find_skill_dirs`、C `build_skill_index`/`load_skill_content`/`tool_skill`、Go `findSkillDirs`/`LoadSkill`/`UtilFindSkillDirs`、Rust `find_skill_base_dirs`。
+- **指令文件只认 `AGENTS.md`**：移除 `AGENT.md`、`CLAUDE.md`、`.claude/CLAUDE.md` 候选。项目级 `cwd/AGENTS.md`，用户级 `$BASH_AGENT_HOME/.agents/AGENTS.md` 与 `$BASH_AGENT_HOME/.bash-agent/AGENTS.md`——两者都存在时各自作为一个独立 instruction-file section（标记 `global`）注入，而非优先级替换。改动覆盖 Bash `util_find_instruction_file`/`util_build_instructions_section`、C `find_instruction_file`/instruction-files 全局段、Go `findInstructionFile`/`buildInstructionsSection`/`UtilFindInstructionFile`/`UtilBuildInstructionsSection`、Rust `find_instruction_file_in_dir`/`build_instruction_files_section`。
+- **CLI 帮助与错误文案**：`--skill` 说明改为 `.agents/skills/NAME/SKILL.md`（fallback `~/.agents/skills`）；skill 未找到的报错改为 `.agents/skills` 路径（Bash / Rust）。
+- **测试与文档**：`tests/test.sh` 的 skill 与 instruction fixture 迁到 `.agents`；README / README.en / `docs/architecture.md` 同步新路径；`.gitignore` 增加 `.agents`（与既有的 `.claude` 一致）。
+
+### Validation
+
+- `tests/test.sh`：Bash 完整套件（含 ACP）259 项 0 失败；C 与 Rust 在 `RUN_ACP_TESTS=false` 下各 240 项 0 失败（ACP 用例以 `bash "$AGENT"` 启动，无法执行编译产物，属既有测试基建限制，CI 对 bash 与 cagent 跑完整套件）。
+- 手动验证双全局注入：`.agents/AGENTS.md` 与 `.bash-agent/AGENTS.md` 两份内容同时出现在请求体中，Bash / C / Rust 均通过。
+
+---
+
 ## [4.5.0] - 2026-11-27
 
 > **ACP 协议接入（issue #110）+ 提示词单源化**：`agent.sh --acp` 现在是一个常驻 stdio 的 ACP JSON-RPC 服务，支持 initialize / session/new / session/resume / prompt / cancel，会话可跨轮复用并在崩溃后自愈；webagent 新增 `--protocol acp` 常驻通道（默认仍是 stream-json，旧行为零变化）。同时把系统提示词与 tools.json 收敛为 `prompt/` 单一来源，由生成器产出四运行时共用的常量块，并修掉 issue #116 提出的 6 个 ACP 实现缺陷。
