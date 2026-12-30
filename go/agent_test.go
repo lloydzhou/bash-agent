@@ -144,6 +144,24 @@ func TestToolClassifyBashRequiredMode(t *testing.T) {
 	}
 }
 
+func TestToolClassifyBashHeredoc(t *testing.T) {
+	tests := map[string]string{
+		"cat > /tmp/test.sh <<'EOF'\ncurl https://example.com\nEOF":      "0004",
+		"cat > /tmp/test.sh << EOF\ncurl https://example.com\nEOF":       "0004",
+		"cat > /tmp/test.sh << EOF\ncurl https://example.com $USER\nEOF": "0040",
+		"cat > /tmp/test.sh <<-'EOF'\n\tsudo rm -rf /\n\tEOF":            "0004",
+		"python3 - <<'PY'\nprint('/etc/hosts')\nPY":                      "0001",
+		"cat > /tmp/test.sh <<'EOF'\ncurl https://example.com\n":         "0040",
+		"cat > /tmp/test.sh <<'EOF'\nbody\nEOF\ncat /etc/hosts":          "4000",
+		"grep -n \"^<<<<<<<\" README.md":                                 "0004",
+	}
+	for cmd, want := range tests {
+		if got := ToolClassifyBashRequiredMode(cmd); got != want {
+			t.Errorf("ToolClassifyBashRequiredMode(%q) = %s, want %s", cmd, got, want)
+		}
+	}
+}
+
 func TestToolClassifyBashRequiredModeCWD(t *testing.T) {
 	cwd := strings.ToLower(getWd())
 	home := "/bash-agent-test-home"
