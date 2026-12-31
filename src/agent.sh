@@ -1835,9 +1835,8 @@ acp_mode() {  # dispatcher：stdin(fd0)←acp_in 的 RESP 帧；回包经 acp_em
     trap 'ACP_SHUTDOWN=true' INT TERM
 
     exec 8< <(util_awk_run -f "$AWK_DIR/json.awk" -f "$AWK_DIR/protocol.awk" -f "$AWK_DIR/acp_in.awk")
-    local _id _method _sid _cwd _text _pid _fifo _sdir _csid _cpid _model_id _models
-    _model_id="$(util_json_escape "$MODEL")"
-    _models="\"models\":{\"currentModelId\":\"$_model_id\",\"availableModels\":[{\"modelId\":\"$_model_id\",\"name\":\"$_model_id\"}]}"
+    local _id _method _sid _cwd _text _pid _fifo _sdir _csid _cpid _model_id="$(util_json_escape "$MODEL")"
+    local _models="\"models\":{\"currentModelId\":\"$_model_id\",\"availableModels\":[{\"modelId\":\"$_model_id\",\"name\":\"$_model_id\"}]}"
     while util_read_msg <&8; do
         [[ "${ACP_SHUTDOWN:-}" == true ]] && break
         case "${REPLY_MESSAGE[0]}" in
