@@ -131,6 +131,10 @@ jobs:
           CGO_ENABLED=1 GOOS=${{ matrix.goos }} GOARCH=${{ matrix.goarch }} CC=${{ matrix.cc }} \
             go -C go build -ldflags="-s -w" -o ../dist/goagent-${{ matrix.suffix }}${{ matrix.ext }} ./cmd/goagent
 
+      - name: Test goagent ACP (linux amd64 only)
+        if: matrix.suffix == 'linux-amd64'
+        run: PYTHONDONTWRITEBYTECODE=1 python3 tests/acp_ports.py dist/goagent-linux-amd64
+
       - name: Upload goagent
         uses: actions/upload-artifact@v4
         with:
@@ -209,6 +213,10 @@ jobs:
               cd rust && cargo build --release --target ${{ matrix.target }}
               cp target/${{ matrix.target }}/release/${{ matrix.bin }} ../dist/rustagent-${{ matrix.suffix }}${{ matrix.ext }}
             '
+
+      - name: Test rustagent ACP (linux amd64 only)
+        if: matrix.suffix == 'linux-amd64'
+        run: PYTHONDONTWRITEBYTECODE=1 python3 tests/acp_ports.py dist/rustagent-linux-amd64
 
       - name: Upload rustagent
         uses: actions/upload-artifact@v4
@@ -363,6 +371,10 @@ jobs:
         run: |
           sudo cp dist/cagent-linux-amd64 dist/cagent
           AGENT=./dist/cagent bash tests/test.sh
+
+      - name: Test cagent ACP (linux amd64 only)
+        if: matrix.suffix == 'linux-amd64'
+        run: PYTHONDONTWRITEBYTECODE=1 python3 tests/acp_ports.py dist/cagent-linux-amd64
 
       - name: Upload cagent
         uses: actions/upload-artifact@v4

@@ -4,7 +4,7 @@ LDFLAGS = -lcurl -lpthread
 
 BUILDDIR = build
 SRCS = cagent.c agent.c store.c transport.c tools.c display.c \
-       msgqueue.c readline.c json.c util.c protocol.c
+       msgqueue.c readline.c json.c util.c protocol.c acp.c
 VENDOR_SRCS = vendor/linenoise/linenoise.c
 OBJS = $(patsubst %.c,$(BUILDDIR)/%.o,$(SRCS)) $(patsubst %.c,$(BUILDDIR)/%.o,$(VENDOR_SRCS))
 TARGET = ../dist/cagent
@@ -41,7 +41,8 @@ $(BUILDDIR)/tools_test.o: tools.c tools.h agent.h msgqueue.h protocol.h json.h u
 	$(CC) $(CFLAGS) -DTEST_CLASSIFY -c -o $@ tools.c
 
 # 依赖关系
-$(BUILDDIR)/cagent.o: cagent.c agent.h store.h transport.h tools.h display.h msgqueue.h readline.h protocol.h util.h
+$(BUILDDIR)/acp.o: acp.c acp.h store.h json.h util.h
+$(BUILDDIR)/cagent.o: cagent.c acp.h agent.h store.h transport.h tools.h display.h msgqueue.h readline.h protocol.h util.h
 $(BUILDDIR)/agent.o: agent.c agent.h prompt_gen.h store.h transport.h tools.h msgqueue.h protocol.h json.h util.h
 $(BUILDDIR)/store.o: store.c store.h json.h util.h
 $(BUILDDIR)/transport.o: transport.c transport.h json.h util.h

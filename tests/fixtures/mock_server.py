@@ -1,5 +1,6 @@
 import http.server, json, sys, threading
 import os
+import time
 
 class H(http.server.BaseHTTPRequestHandler):
     def log_message(self, *a): pass
@@ -1940,10 +1941,10 @@ class H(http.server.BaseHTTPRequestHandler):
         self.wfile.write(json.dumps({'status':'ok'}).encode())
 
 _HTTPD_CLASS = getattr(http.server, 'ThreadingHTTPServer', http.server.HTTPServer)
-httpd = _HTTPD_CLASS(('127.0.0.1', int(os.environ['BASH_AGENT_TEST_PORT'])), H)
-t = threading.Thread(target=httpd.serve_forever)
-t.daemon = True
-t.start()
-import time
-time.sleep(600)
-httpd.shutdown()
+if __name__ == "__main__":
+    httpd = _HTTPD_CLASS(('127.0.0.1', int(os.environ['BASH_AGENT_TEST_PORT'])), H)
+    t = threading.Thread(target=httpd.serve_forever)
+    t.daemon = True
+    t.start()
+    time.sleep(600)
+    httpd.shutdown()
