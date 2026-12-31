@@ -116,9 +116,17 @@ Examples:
 	}
 
 	args := os.Args[1:]
-	acpWorker := len(args) > 0 && args[len(args)-1] == "--acp-worker"
-	if acpWorker {
-		args = args[:len(args)-1]
+	var acpWorker bool
+	if len(args) > 0 {
+		var err error
+		acpWorker, err = acp.WorkerArg(args[len(args)-1])
+		if err != nil {
+			fmt.Fprintln(os.Stderr, "Error: invalid ACP worker lock")
+			os.Exit(1)
+		}
+		if acpWorker {
+			args = args[:len(args)-1]
+		}
 	}
 	if err := flag.CommandLine.Parse(normalizeSessionArgs(args)); err != nil {
 		os.Exit(2)
@@ -127,7 +135,7 @@ Examples:
 	// 收集位置参数作为 prompt
 	userInput := strings.Join(flag.Args(), " ")
 
-	if acpMode && !acpWorker && (len(flag.Args()) > 0 || session != "" || cont || fork || interactive || listSessions) {
+	if acpMode && !acpWorker && (len(flag.Args()) > 0 || fork || interactive || listSessions) {
 		fmt.Fprintln(os.Stderr, "--acp expects session and prompt settings from the client")
 		os.Exit(2)
 	}

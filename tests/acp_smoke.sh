@@ -10,7 +10,8 @@ cd "$(dirname "$0")/.."
 AGENT="${1:-./src/agent.sh}"
 case "$AGENT" in
     *.sh) AGENT_CMD=(bash "$AGENT");;
-    *) AGENT_CMD=("$AGENT");;
+    # webagent forwards these startup hints and selects the session via ACP.
+    *) AGENT_CMD=("$AGENT" --continue --session=acp-startup-hint);;
 esac
 AGENT_PID=""
 
@@ -101,7 +102,7 @@ collect() {  # $1=reqid $2=帧文件 $3=timeout秒 → 读到该 id 的回包为
 
 stop_agent() {
     [[ -n "$AGENT_PID" ]] || return 0
-    exec 20>&- 2>/dev/null
+    { exec 20>&-; } 2>/dev/null
     local i
     for i in 1 2 3 4 5 6 7 8 9 10; do
         kill -0 "$AGENT_PID" 2>/dev/null || break
@@ -236,6 +237,12 @@ if [[ "$AGENT" != *.sh ]]; then
     # 编译版按轮启动 worker。重启 ACP 主进程后仍应能恢复会话。
     stop_agent
     [[ "$ACP_EXIT" == "0" ]] || red "恢复前首次退出码非 0: $ACP_EXIT"
+    saved=$(find "$TEST_HOME" -type d -name "$SID" -print | head -1)
+    if [[ -z "$saved" ]] || ! mv "$saved" "${saved%/*}/-draft"; then
+        red "无法准备以连字符开头的会话 ID"
+        exit 1
+    fi
+    SID=-draft
     start_agent resume
 elif WORKER_PID="$(find_worker)"; then
     NOTIFY_PID_FILE="$(find "$TEST_HOME" -name notify.pid -path "*${SID}*" 2>/dev/null | head -1)"
@@ -295,9 +302,39 @@ if readline 10; then
     wait "$AGENT_PID" 2>/dev/null
     [[ $? -eq 0 ]] && green "SIGTERM 后 agent 正常退出（退出码 0）" || red "SIGTERM 后退出码非 0"
     AGENT_PID=""
-    exec 20>&- 2>/dev/null
+    { exec 20>&-; } 2>/dev/null
 else
     red "killpg 场景 session/new 无回包"
+fi
+
+# ---------- Native tool events and output-token limit ----------
+if [[ "$AGENT" != *.sh ]]; then
+    start_agent limit
+    send '{"jsonrpc":"2.0","id":1,"method":"session/new","params":{"cwd":"'"$SESSION_CWD"'","mcpServers":[]}}'
+    if collect 1 "$_TMP/limit-new.log" 10; then
+        SID="$(sed -n 's/.*"sessionId":"\([^"]*\)".*/\1/p' <<< "$LINE")"
+        send '{"jsonrpc":"2.0","id":2,"method":"session/prompt","params":{"sessionId":"'"$SID"'","prompt":[{"type":"text","text":"ACP_TOOL_STATUS_MARKER"}]}}'
+        if collect 2 "$_TMP/limit-turn.log" 15 && python3 -c '
+import json, sys
+with open(sys.argv[1], encoding="utf-8") as log:
+    frames = [json.loads(line) for line in log]
+updates = [f["params"]["update"] for f in frames if f.get("method") == "session/update"]
+tool = [u for u in updates if u.get("toolCallId") == "toolu_acp_status"]
+assert [u["status"] for u in tool] == ["in_progress", "failed"], tool
+assert tool[0]["title"].endswith("工...") and len(tool[0]["title"]) == 80, tool[0]["title"]
+assert frames[-1]["result"] == dict(
+    stopReason="max_tokens",
+    usage=dict(inputTokens=20, outputTokens=10, cachedReadTokens=0, cachedWriteTokens=0, totalTokens=30)
+), frames[-1]
+' "$_TMP/limit-turn.log"; then
+            green "ACP 多行工具参数、UTF-8 标题、工具失败与 max_tokens 用量"
+        else
+            red "ACP 工具状态或 max_tokens 回包异常"
+        fi
+    else
+        red "ACP max_tokens 场景 session/new 无回包"
+    fi
+    stop_agent
 fi
 
 echo "═══ 结果: $PASS passed, $FAIL failed ═══"

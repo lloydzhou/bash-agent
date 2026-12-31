@@ -22,6 +22,7 @@ void sb_appendn(StrBuf *sb, const char *s, size_t n);
 void sb_appendf(StrBuf *sb, const char *fmt, ...)
     __attribute__((format(printf, 2, 3)));
 void sb_append_char(StrBuf *sb, char c);
+void sb_append_json_line(StrBuf *sb, const char *json, size_t len);
 /* 截断到指定长度 */
 void sb_truncate(StrBuf *sb, size_t len);
 

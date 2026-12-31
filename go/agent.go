@@ -775,8 +775,16 @@ func (a *Agent) RunLoop(ctx context.Context, initialUserInput, initialTurnKind s
 						callSummary := a.tools.CallSummary(tc.Name, params)
 						a.EmitDisplay(Event{Type: EventToolCall, Fields: []string{"TOOL_CALL", tc.Name, tc.ID, tc.Input, callSummary}})
 
+						a.emitJSON(map[string]interface{}{
+							"type":  "tool_call",
+							"name":  tc.Name,
+							"id":    tc.ID,
+							"input": json.RawMessage(tc.Input),
+						})
+
 						// 执行工具
-						output, toolErr := a.tools.Dispatch(ctx, tc.Name, params)
+						var exitCode int
+						output, toolErr := a.tools.dispatch(ctx, tc.Name, params, &exitCode)
 						if toolErr != nil {
 							output = "Error: " + toolErr.Error()
 						}
@@ -795,18 +803,12 @@ func (a *Agent) RunLoop(ctx context.Context, initialUserInput, initialTurnKind s
 						// 显示结果
 						a.EmitDisplay(Event{Type: EventToolResult, Fields: []string{"TOOL_RESULT", tc.ID, tc.Name, output}})
 
-						// stream-json + events.jsonl: 分别写 tool_call 和 tool_result（与 bash 版一致）
-						a.emitJSON(map[string]interface{}{
-							"type":  "tool_call",
-							"name":  tc.Name,
-							"id":    tc.ID,
-							"input": json.RawMessage(tc.Input),
-						})
 						a.emitJSON(map[string]interface{}{
 							"type":        "tool_result",
 							"tool_use_id": tc.ID,
 							"name":        tc.Name,
 							"content":     output,
+							"is_error":    toolErr != nil || exitCode != 0,
 						})
 
 						toolResults = append(toolResults, ToolResultInfo{ToolID: tc.ID, ToolName: tc.Name, Output: output, ConvOutput: convOutput})
@@ -940,12 +942,12 @@ func (a *Agent) RunLoop(ctx context.Context, initialUserInput, initialTurnKind s
 				}
 				if goalUsage.InputTokens > 0 || goalUsage.OutputTokens > 0 || goalUsage.CacheRead > 0 || goalUsage.CacheWrite > 0 {
 					a.emitJSON(map[string]interface{}{
-						"type":                    "usage",
-						"input_tokens":            goalUsage.InputTokens,
-						"output_tokens":           goalUsage.OutputTokens,
-						"cache_read_input_tokens": goalUsage.CacheRead,
+						"type":                        "usage",
+						"input_tokens":                goalUsage.InputTokens,
+						"output_tokens":               goalUsage.OutputTokens,
+						"cache_read_input_tokens":     goalUsage.CacheRead,
 						"cache_creation_input_tokens": goalUsage.CacheWrite,
-						"kind":                    "goal",
+						"kind":                        "goal",
 					})
 				}
 				if goalReply == "GOAL_DONE" {

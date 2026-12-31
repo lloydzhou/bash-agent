@@ -64,6 +64,16 @@ void sb_appendf(StrBuf *sb, const char *fmt, ...) {
     sb->data[sb->len] = '\0';
 }
 
+/* JSON strings encode newlines as escapes. Literal CR/LF in valid JSON
+ * can only be whitespace between tokens. */
+void sb_append_json_line(StrBuf *sb, const char *json, size_t len) {
+    size_t start = sb->len;
+    sb_appendn(sb, json, len);
+    for (size_t i = start; i < sb->len; i++) {
+        if (sb->data[i] == '\r' || sb->data[i] == '\n') sb->data[i] = ' ';
+    }
+}
+
 void sb_append_char(StrBuf *sb, char c) {
     sb_ensure(sb, 1);
     sb->data[sb->len++] = c;
@@ -310,6 +320,7 @@ void util_truncate_chars(char *s, int max_chars) {
         if ((*(unsigned char *)p & 0xC0) != 0x80) char_count++;
         p++;
     }
+    while ((*(unsigned char *)p & 0xC0) == 0x80) p++;
     p[0] = '.'; p[1] = '.'; p[2] = '.'; p[3] = '\0';
 }
 

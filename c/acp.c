@@ -2,6 +2,7 @@
 #include "store.h"
 #include <errno.h>
 #include <fcntl.h>
+#include <limits.h>
 #include <poll.h>
 #include <pthread.h>
 #include <signal.h>
@@ -15,6 +16,12 @@
 #include <sys/wait.h>
 #include <time.h>
 #include <unistd.h>
+
+#ifdef __APPLE__
+#include <libproc.h>
+#else
+#include <dirent.h>
+#endif
 
 extern char **environ;
 
@@ -70,12 +77,67 @@ static int open_pipe(int fds[2]) {
     return -1;
 }
 
+/* Event producers never write to the client pipe. The dispatcher drains
+ * this bounded queue while still servicing incoming cancellation requests. */
+typedef struct OutputFrame {
+    StrBuf data;
+    size_t offset;
+    struct OutputFrame *next;
+} OutputFrame;
+
+static pthread_mutex_t output_mutex = PTHREAD_MUTEX_INITIALIZER;
+static OutputFrame *output_head, *output_tail;
+static size_t output_bytes;
+static const size_t output_limit = 16 * 1024 * 1024;
+
 static void send_frame(StrBuf *frame) {
     sb_append_char(frame, '\n');
-    flockfile(stdout);
-    fwrite(frame->data, 1, frame->len, stdout);
-    if (fflush(stdout) != 0) atomic_store(&output_failed, 1);
-    funlockfile(stdout);
+    pthread_mutex_lock(&output_mutex);
+    if (!atomic_load(&output_failed)) {
+        OutputFrame *entry = frame->len <= output_limit - output_bytes ? calloc(1, sizeof(*entry)) : NULL;
+        if (entry) {
+            entry->data = *frame;
+            sb_init(frame);
+            if (output_tail) output_tail->next = entry;
+            else output_head = entry;
+            output_tail = entry;
+            output_bytes += entry->data.len;
+        } else {
+            atomic_store(&output_failed, 1);
+        }
+    }
+    pthread_mutex_unlock(&output_mutex);
+}
+
+static int has_output(void) {
+    pthread_mutex_lock(&output_mutex);
+    int pending = output_head != NULL;
+    pthread_mutex_unlock(&output_mutex);
+    return pending;
+}
+
+static void release_frame(void) {
+    OutputFrame *entry = output_head;
+    output_head = entry->next;
+    if (!output_head) output_tail = NULL;
+    output_bytes -= entry->data.len;
+    sb_free(&entry->data);
+    free(entry);
+}
+
+static void flush_output(void) {
+    pthread_mutex_lock(&output_mutex);
+    OutputFrame *entry = output_head;
+    if (entry) {
+        ssize_t len = write(STDOUT_FILENO, entry->data.data + entry->offset, entry->data.len - entry->offset);
+        if (len > 0) {
+            entry->offset += (size_t)len;
+            if (entry->offset == entry->data.len) release_frame();
+        } else if (len < 0 && errno != EAGAIN && errno != EWOULDBLOCK && errno != EINTR) {
+            atomic_store(&output_failed, 1);
+        }
+    }
+    pthread_mutex_unlock(&output_mutex);
 }
 
 static void reply(const char *id, const char *result) {
@@ -115,7 +177,7 @@ static void send_update(StrBuf *frame) {
 }
 
 static void append_raw(StrBuf *out, JsonVal value) {
-    if (value.src) sb_appendn(out, value.src + value.start, value.end - value.start);
+    if (value.src) sb_append_json_line(out, value.src + value.start, value.end - value.start);
     else sb_append(out, "null");
 }
 
@@ -267,7 +329,8 @@ static void emit_event(Turn *turn, const char *line) {
     } else if (!strcmp(type, "tool_result")) {
         char *id = json_get_string(event, "tool_use_id");
         char *content = json_get_string(event, "content");
-        int failed = json_get_bool(event, "is_error", false) || (content && !strncmp(content, "Error:", 6));
+        int failed = json_get_bool(event, "is_error", false) || json_get_int(event, "exit_code") != 0 ||
+                     (content && !strncmp(content, "Error:", 6));
         finish_tool_by_id(turn, id, content, failed);
         free(content);
         free(id);
@@ -317,6 +380,60 @@ static long long now_ms(void) {
     return ts.tv_sec * 1000LL + ts.tv_nsec / 1000000;
 }
 
+/* Every turn has its own OS session. Native tools keep their own process
+ * groups for timeouts, so signal any such groups in the turn's session. */
+static void signal_tool_group(pid_t leader, pid_t pid, int sig) {
+    if (pid <= 0 || pid == leader || getsid(pid) != leader) return;
+    pid_t group = getpgid(pid);
+    if (group > 0 && group != leader) kill(-group, sig);
+}
+
+static void signal_turn_tools(pid_t leader, int sig) {
+#ifdef __APPLE__
+    int bytes = proc_listpids(PROC_ALL_PIDS, 0, NULL, 0);
+    if (bytes <= 0) return;
+    bytes += 256 * sizeof(pid_t);
+    pid_t *pids = malloc((size_t)bytes);
+    if (!pids) return;
+    int count = proc_listpids(PROC_ALL_PIDS, 0, pids, bytes) / (int)sizeof(*pids);
+    for (int i = 0; i < count; i++) signal_tool_group(leader, pids[i], sig);
+    free(pids);
+#else
+    DIR *proc = opendir("/proc");
+    if (!proc) return;
+    struct dirent *entry;
+    while ((entry = readdir(proc))) {
+        char *end;
+        long pid = strtol(entry->d_name, &end, 10);
+        if (!*end && pid > 0 && pid <= INT_MAX) signal_tool_group(leader, (pid_t)pid, sig);
+    }
+    closedir(proc);
+#endif
+}
+
+static int reap_worker(Turn *turn, int *status) {
+    siginfo_t info = {0};
+    if (waitid(P_PID, (id_t)turn->pid, &info, WEXITED | WNOHANG | WNOWAIT) != 0) {
+        if (errno == EINTR) return 0;
+        *status = 1 << 8;
+        return 1;
+    }
+    if (!info.si_pid) return 0;
+
+    /* Keep the dead worker's PID reserved until the last group cleanup. */
+    if (atomic_load(&turn->session->cancelled) || info.si_code != CLD_EXITED) {
+        kill(-turn->pid, SIGKILL);
+        signal_turn_tools(turn->pid, SIGKILL);
+    }
+    while (waitpid(turn->pid, status, 0) < 0) {
+        if (errno != EINTR) {
+            *status = 1 << 8;
+            break;
+        }
+    }
+    return 1;
+}
+
 static void *run_turn(void *arg) {
     Turn *turn = arg;
     Session *session = turn->session;
@@ -330,6 +447,7 @@ static void *run_turn(void *arg) {
         if (!reaped && atomic_load(&session->cancelled)) {
             if (!deadline) {
                 kill(turn->pid, SIGINT);
+                signal_turn_tools(turn->pid, SIGTERM);
                 deadline = now_ms() + 2500;
             } else if (now_ms() >= deadline) {
                 kill(-turn->pid, SIGKILL);
@@ -343,10 +461,7 @@ static void *run_turn(void *arg) {
             /* Descendants may still hold stdout after the agent has exited. */
             output.fd = -1;
         }
-        if (!reaped) {
-            pid_t waited = waitpid(turn->pid, &status, WNOHANG);
-            reaped = waited == turn->pid || (waited < 0 && errno != EINTR);
-        }
+        if (!reaped) reaped = reap_worker(turn, &status);
     }
     if (pending.len) emit_event(turn, pending.data);
     sb_free(&pending);
@@ -357,7 +472,9 @@ static void *run_turn(void *arg) {
     while (turn->tools) finish_tool(turn, &turn->tools, cancelled ? "cancelled" : "Tool did not finish", 1);
     /* Reap on the next prompt even if it arrives immediately after the reply. */
     atomic_store(&session->done, 1);
-    if (!cancelled && (turn->error || !WIFEXITED(status) || WEXITSTATUS(status))) {
+    int reached_limit = WIFEXITED(status) && !strcmp(turn->stop, "max_tokens") &&
+                        (!turn->error || !strcmp(turn->error, "Response truncated (max_tokens reached)"));
+    if (!cancelled && !reached_limit && (turn->error || !WIFEXITED(status) || WEXITSTATUS(status))) {
         reply_error(turn->id, -32603, "Internal error", turn->error ? turn->error : "Agent worker exited");
     } else {
         StrBuf result;
@@ -400,11 +517,12 @@ static void start_turn(Server *server, Session *session, const char *id, const S
         reply_error(id, -32600, "Prompt already in progress", NULL);
         return;
     }
+    int worker_lock = fcntl(lock, F_DUPFD_CLOEXEC, STDERR_FILENO + 1);
     FILE *input = tmpfile();
     int out[2] = {-1, -1};
     Turn *turn = calloc(1, sizeof(*turn));
     int err = -1;
-    if (turn && input && fwrite(prompt->data, 1, prompt->len, input) == prompt->len &&
+    if (turn && worker_lock >= 0 && input && fwrite(prompt->data, 1, prompt->len, input) == prompt->len &&
         fseek(input, 0, SEEK_SET) == 0 && open_pipe(out) == 0) {
         posix_spawn_file_actions_t actions;
         posix_spawnattr_t attr;
@@ -417,22 +535,32 @@ static void start_turn(Server *server, Session *session, const char *id, const S
                 sigaddset(&sigs, SIGINT);
                 sigaddset(&sigs, SIGTERM);
                 sigaddset(&sigs, SIGPIPE);
-                server->argv[server->arg_count] = session->id;
+                StrBuf session_arg;
+                sb_init(&session_arg);
+                sb_appendf(&session_arg, "--session=%s", session->id);
+                char worker_arg[48];
+                snprintf(worker_arg, sizeof(worker_arg), "--acp-worker=%d", worker_lock);
+                server->argv[server->arg_count] = session_arg.data;
+                server->argv[server->arg_count + 3] = worker_arg;
                 err = posix_spawn_file_actions_addchdir_np(&actions, session->cwd);
                 if (!err) err = posix_spawn_file_actions_adddup2(&actions, fileno(input), STDIN_FILENO);
                 if (!err) err = posix_spawn_file_actions_adddup2(&actions, out[1], STDOUT_FILENO);
                 if (!err) err = posix_spawn_file_actions_addclose(&actions, fileno(input));
-                if (!err) err = posix_spawnattr_setpgroup(&attr, 0);
+                /* Use distinct descriptors so the inherited lock survives exec.
+                 * The worker restores CLOEXEC before launching any tools. */
+                if (!err) err = posix_spawn_file_actions_adddup2(&actions, lock, worker_lock);
                 if (!err) err = posix_spawnattr_setsigdefault(&attr, &sigs);
                 sigemptyset(&sigs);
                 if (!err) err = posix_spawnattr_setsigmask(&attr, &sigs);
-                if (!err) err = posix_spawnattr_setflags(&attr, POSIX_SPAWN_SETPGROUP | POSIX_SPAWN_SETSIGDEF | POSIX_SPAWN_SETSIGMASK);
+                if (!err) err = posix_spawnattr_setflags(&attr, POSIX_SPAWN_SETSID | POSIX_SPAWN_SETSIGDEF | POSIX_SPAWN_SETSIGMASK);
                 if (!err) err = posix_spawn(&turn->pid, server->argv[0], &actions, &attr, server->argv, environ);
+                sb_free(&session_arg);
                 posix_spawnattr_destroy(&attr);
             }
             posix_spawn_file_actions_destroy(&actions);
         }
     }
+    if (worker_lock >= 0) close(worker_lock);
     if (input) fclose(input);
     if (out[1] >= 0) close(out[1]);
     if (!err) {
@@ -635,6 +763,16 @@ static char *absolute_home(const char *home) {
     return path;
 }
 
+int acp_worker_arg(const char *arg) {
+    const char prefix[] = "--acp-worker=";
+    if (strncmp(arg, prefix, sizeof(prefix) - 1)) return 0;
+    char *end;
+    long fd = strtol(arg + sizeof(prefix) - 1, &end, 10);
+    if (*end || fd <= STDERR_FILENO || fd > INT_MAX) return -1;
+    int flags = fcntl((int)fd, F_GETFD);
+    return flags >= 0 && fcntl((int)fd, F_SETFD, flags | FD_CLOEXEC) == 0 ? 1 : -1;
+}
+
 int acp_run(const char *exe, const char *const *args, size_t arg_count,
             const char *model, const char *home, const char *name, int auth_missing) {
     srand((unsigned int)time(NULL) ^ (unsigned int)getpid());
@@ -653,12 +791,16 @@ int acp_run(const char *exe, const char *const *args, size_t arg_count,
     }
     argv[0] = (char *)exe;
     for (size_t i = 0; i < arg_count; i++) argv[i + 1] = (char *)args[i];
-    argv[arg_count + 1] = "--session";
-    argv[arg_count + 3] = "--output-format";
-    argv[arg_count + 4] = "stream-json";
-    argv[arg_count + 5] = "--acp-worker";
+    argv[arg_count + 2] = "--output-format";
+    argv[arg_count + 3] = "stream-json";
 
-    Server server = {.name = name, .home = basedir, .argv = argv, .arg_count = arg_count + 2,
+    int stdout_flags = fcntl(STDOUT_FILENO, F_GETFL);
+    if (stdout_flags < 0 || fcntl(STDOUT_FILENO, F_SETFL, stdout_flags | O_NONBLOCK) < 0) {
+        free(basedir);
+        free(argv);
+        return 1;
+    }
+    Server server = {.name = name, .home = basedir, .argv = argv, .arg_count = arg_count + 1,
                      .auth_missing = auth_missing};
     sb_init(&server.models);
     sb_append(&server.models, "\"models\":{\"currentModelId\":");
@@ -677,18 +819,25 @@ int acp_run(const char *exe, const char *const *args, size_t arg_count,
     sigaction(SIGTERM, &handler, NULL);
     sigaction(SIGPIPE, &ignore, NULL);
 
-    struct pollfd input = {.fd = STDIN_FILENO, .events = POLLIN};
+    struct pollfd io[] = {
+        {.fd = STDIN_FILENO, .events = POLLIN},
+        {.fd = STDOUT_FILENO, .events = POLLOUT},
+    };
     StrBuf pending;
     sb_init(&pending);
     while (!shutdown_requested && !atomic_load(&output_failed)) {
         for (Session *s = server.sessions; s; s = s->next) {
             if (atomic_load(&s->done)) reap_turn(s);
         }
-        int ready = poll(&input, 1, 100);
-        if (ready > 0 && (input.revents & POLLIN)) {
-            ssize_t len = read_lines(input.fd, &pending, handle_request, &server);
-            if (!len || (len < 0 && errno != EINTR)) break;
-        } else if (ready > 0 || (ready < 0 && errno != EINTR)) break;
+        io[1].fd = has_output() ? STDOUT_FILENO : -1;
+        int ready = poll(io, 2, 100);
+        if (ready < 0 && errno != EINTR) break;
+        if (io[0].revents & POLLIN) {
+            ssize_t len = read_lines(STDIN_FILENO, &pending, handle_request, &server);
+            if (!len || (len < 0 && errno != EINTR && errno != EAGAIN)) break;
+        } else if (io[0].revents) break;
+        if (io[1].revents & POLLOUT) flush_output();
+        else if (io[1].revents) break;
     }
     if (pending.len && !shutdown_requested) handle_request(&server, pending.data);
     sb_free(&pending);
@@ -700,6 +849,18 @@ int acp_run(const char *exe, const char *const *args, size_t arg_count,
         reap_turn(session);
         free_session(session);
     }
+    /* A connected client can still receive the final cancelled reply. */
+    io[1].fd = STDOUT_FILENO;
+    long long flush_deadline = now_ms() + 1000;
+    while (!atomic_load(&output_failed) && has_output()) {
+        long long remaining = flush_deadline - now_ms();
+        if (remaining <= 0) break;
+        int ready = poll(&io[1], 1, (int)remaining);
+        if (ready > 0 && (io[1].revents & POLLOUT)) flush_output();
+        else if (ready >= 0 || errno != EINTR) break;
+    }
+    while (output_head) release_frame();
+    fcntl(STDOUT_FILENO, F_SETFL, stdout_flags);
     sb_free(&server.models);
     free(argv);
     free(basedir);

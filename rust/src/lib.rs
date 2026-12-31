@@ -1066,6 +1066,7 @@ pub mod conversation {
         pub tool_args: std::collections::BTreeMap<String, String>,
         pub content: String,
         pub conv_content: String,
+        pub failed: bool,
     }
 
     impl Store {

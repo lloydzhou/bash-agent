@@ -81,6 +81,10 @@ func (td *ToolDispatcher) SetSkillLoader(fn func(name string) (string, error)) {
 // ─── Dispatch: 按 name 调度工具 ───
 
 func (td *ToolDispatcher) Dispatch(ctx context.Context, name string, params map[string]string) (string, error) {
+	return td.dispatch(ctx, name, params, nil)
+}
+
+func (td *ToolDispatcher) dispatch(ctx context.Context, name string, params map[string]string, exitCode *int) (string, error) {
 	switch name {
 	case "Read":
 		if err := nativeFileModeGuard(name, params["path"], ""); err != nil {
@@ -98,7 +102,11 @@ func (td *ToolDispatcher) Dispatch(ctx context.Context, name string, params map[
 		}
 		return td.toolEdit(params["path"], params["old_string"], params["new_string"])
 	case "Bash":
-		return td.toolBash(ctx, params["command"], params["timeout"], params["background"])
+		output, status, err := td.toolBash(ctx, params["command"], params["timeout"], params["background"])
+		if exitCode != nil {
+			*exitCode = status
+		}
+		return output, err
 	case "Glob":
 		if err := nativeFileModeGuard(name, params["path"], params["pattern"]); err != nil {
 			return "", err
@@ -557,14 +565,14 @@ func nativeFileModeGuard(name, path, pattern string) error {
 }
 
 // toolBash 执行 shell 命令
-func (td *ToolDispatcher) toolBash(ctx context.Context, cmd, timeoutStr, backgroundStr string) (string, error) {
+func (td *ToolDispatcher) toolBash(ctx context.Context, cmd, timeoutStr, backgroundStr string) (string, int, error) {
 	if cmd == "" {
-		return "", fmt.Errorf("no command provided")
+		return "", 1, fmt.Errorf("no command provided")
 	}
 	allowedMode := toolBashModeNormalize(os.Getenv("BASH_AGENT_BASH_MODE"))
 	requiredMode := ToolClassifyBashRequiredMode(cmd)
 	if !ToolBashModeAllows(allowedMode, requiredMode) {
-		return "", fmt.Errorf("command blocked by bash safety policy (required=%s allowed=%s; mode=system/external/network/workspace bits=4:read,2:write,1:execute)", requiredMode, allowedMode)
+		return "", 1, fmt.Errorf("command blocked by bash safety policy (required=%s allowed=%s; mode=system/external/network/workspace bits=4:read,2:write,1:execute)", requiredMode, allowedMode)
 	}
 
 	// 异步模式
@@ -576,7 +584,8 @@ func (td *ToolDispatcher) toolBash(ctx context.Context, cmd, timeoutStr, backgro
 				timeoutSecs = int(t.Seconds())
 			}
 		}
-		return td.backgroundBashLauncher(ctx, cmd, timeoutSecs)
+		output, err := td.backgroundBashLauncher(ctx, cmd, timeoutSecs)
+		return output, 0, err
 	}
 
 	timeoutSecs := td.cfg.ToolTimeoutSecs
@@ -602,15 +611,20 @@ func (td *ToolDispatcher) toolBash(ctx context.Context, cmd, timeoutStr, backgro
 	execCmd.Stdout = &stdout
 	execCmd.Stderr = &stderr
 
-	// 超时后 kill 整个进程组
-	go func() {
-		<-cmdCtx.Done()
-		if execCmd.Process != nil {
-			syscall.Kill(-execCmd.Process.Pid, syscall.SIGKILL)
+	execCmd.Cancel = func() error {
+		if err := syscall.Kill(-execCmd.Process.Pid, syscall.SIGKILL); err != syscall.ESRCH {
+			return err
 		}
-	}()
+		return os.ErrProcessDone
+	}
 
 	err := execCmd.Run()
+	exitCode := 0
+	if execCmd.ProcessState != nil {
+		exitCode = execCmd.ProcessState.ExitCode()
+	} else if err != nil {
+		exitCode = 1
+	}
 	// Sanitize: replace illegal UTF-8 bytes with literal \ufffd (matches bash sanitize_utf8.awk)
 	output := sanitizeUTF8(stdout.Bytes())
 	if stderr.Len() > 0 {
@@ -621,14 +635,12 @@ func (td *ToolDispatcher) toolBash(ctx context.Context, cmd, timeoutStr, backgro
 	}
 
 	if cmdCtx.Err() == context.DeadlineExceeded {
-		// 超时后 kill 整个进程组
-		syscall.Kill(-execCmd.Process.Pid, syscall.SIGKILL)
 		output += fmt.Sprintf("\n[... command timed out after %d seconds ...]", timeoutSecs)
 	} else if err != nil {
-		output += fmt.Sprintf("\n[exit code %d]", execCmd.ProcessState.ExitCode())
+		output += fmt.Sprintf("\n[exit code %d]", exitCode)
 	}
 
-	return FormatToolResult(output), nil
+	return FormatToolResult(output), exitCode, nil
 }
 
 // toolGlob 文件匹配

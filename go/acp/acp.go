@@ -12,6 +12,19 @@ import (
 	"unsafe"
 )
 
+// WorkerArg marks the inherited session lock close-on-exec for any tools.
+func WorkerArg(arg string) (bool, error) {
+	raw := C.CString(arg)
+	defer C.free(unsafe.Pointer(raw))
+	if status := int(C.acp_worker_arg(raw)); status != 0 {
+		if status < 0 {
+			return false, os.ErrInvalid
+		}
+		return true, nil
+	}
+	return false, nil
+}
+
 func Run(args []string, model, home string, authMissing bool) int {
 	exe, err := os.Executable()
 	if err != nil {

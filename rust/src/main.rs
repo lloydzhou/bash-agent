@@ -29,7 +29,10 @@ fn main() {
 
 fn run() -> Result<()> {
     let mut args: Vec<_> = std::env::args().skip(1).collect();
-    let acp_worker = args.last().is_some_and(|arg| arg == "--acp-worker");
+    let acp_worker = match args.last() {
+        Some(arg) => acp::worker_arg(arg)?,
+        None => false,
+    };
     if acp_worker {
         args.pop();
     }
@@ -49,12 +52,7 @@ fn run() -> Result<()> {
     );
 
     if acp_mode && !acp_worker {
-        if cfg.session_mode
-            || cfg.fork
-            || cfg.interactive
-            || cfg.list_sessions
-            || !cfg.prompt.is_empty()
-        {
+        if cfg.fork || cfg.interactive || cfg.list_sessions || !cfg.prompt.is_empty() {
             bail!("--acp expects session and prompt settings from the client");
         }
         resolve_provider_defaults(&mut cfg)?;
@@ -200,6 +198,11 @@ fn parse_args(args: &[String]) -> Result<(Config, bool)> {
             }
             "-h" | "--help" => {
                 return Err(anyhow!("__HELP__"));
+            }
+            _ if arg.starts_with("--session=") => {
+                cfg.session_mode = true;
+                cfg.session_id = arg["--session=".len()..].to_string();
+                i += 1;
             }
             _ => {
                 if arg.starts_with('-') {

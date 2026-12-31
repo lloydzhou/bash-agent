@@ -4,6 +4,8 @@ use std::os::unix::ffi::OsStrExt;
 use std::path::Path;
 
 unsafe extern "C" {
+    fn acp_worker_arg(arg: *const c_char) -> c_int;
+
     fn acp_run(
         exe: *const c_char,
         args: *const *const c_char,
@@ -13,6 +15,15 @@ unsafe extern "C" {
         name: *const c_char,
         auth_missing: c_int,
     ) -> c_int;
+}
+
+pub fn worker_arg(arg: &str) -> Result<bool> {
+    let arg = CString::new(arg)?;
+    match unsafe { acp_worker_arg(arg.as_ptr()) } {
+        0 => Ok(false),
+        1 => Ok(true),
+        _ => bail!("invalid ACP worker lock"),
+    }
 }
 
 pub fn run(args: &[String], model: &str, home: &Path, auth_missing: bool) -> Result<()> {

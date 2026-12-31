@@ -398,7 +398,8 @@ int store_conv_add_assistant(const char *path, const char *thinking, const char 
         sb_append(&buf, ",\"name\":");
         sb_append_json_string(&buf, tool_names[i]);
         sb_append(&buf, ",\"input\":");
-        sb_append(&buf, tool_inputs[i]); /* 已经是 JSON */
+        const char *input = tool_inputs[i] ? tool_inputs[i] : "{}";
+        sb_append_json_line(&buf, input, strlen(input));
         sb_append(&buf, "}");
     }
 

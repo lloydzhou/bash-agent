@@ -38,6 +38,36 @@ class H(http.server.BaseHTTPRequestHandler):
             self.wfile.write(b'<html><head><title>502 Bad Gateway</title></head><body><h1>502 Bad Gateway</h1><p>HTTP_ERR_HTML upstream failure</p></body></html>')
             return
         # --- ACP (--acp) mocks (issue #110 P1) ---
+        if path.startswith('/v1/messages') and b'ACP_TOOL_STATUS_MARKER' in body:
+            call_id = 'toolu_acp_status'
+            after_tool = call_id.encode() in body
+            command = ': ' + 'x' * 74 + '工具' + 'x' * 8 + '; false'
+            events = [
+                ('message_start', {'message': {'id': 'msg_acp_status', 'role': 'assistant',
+                                              'content': [], 'usage': {'input_tokens': 10, 'output_tokens': 0}}}),
+            ]
+            if not after_tool:
+                events.extend([
+                    ('content_block_start', {'index': 0, 'content_block': {
+                        'type': 'tool_use', 'id': call_id, 'name': 'Bash', 'input': {}}}),
+                    ('content_block_delta', {'index': 0, 'delta': {
+                        'type': 'input_json_delta',
+                        'partial_json': json.dumps({'command': command}, ensure_ascii=False, indent=2)}}),
+                    ('content_block_stop', {'index': 0}),
+                ])
+            events.extend([
+                ('message_delta', {'delta': {'stop_reason': 'max_tokens' if after_tool else 'tool_use'},
+                                   'usage': {'output_tokens': 5}}),
+                ('message_stop', {}),
+            ])
+            self.send_response(200)
+            self.send_header('Content-Type', 'text/event-stream')
+            self.end_headers()
+            for name, data in events:
+                self.wfile.write(f'event: {name}\ndata: {json.dumps(dict(data, type=name))}\n\n'.encode())
+            self.wfile.flush()
+            return
+
         # ACP_SLOW_MARKER round 1: text + foreground Bash tool (sleep 4), so a cancel
         # arriving within ~4s lands while a tool_call is still open.
         if b'ACP_SLOW_MARKER' in body and b'"tool_result"' not in body:

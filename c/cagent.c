@@ -122,9 +122,12 @@ int main(int argc, char *argv[]) {
     int do_print = 0;
     int do_list = 0;
     const char *prompt = NULL;
-    int acp = 0, session_arg = 0;
-    int acp_worker = argc > 1 && !strcmp(argv[argc - 1], "--acp-worker");
-
+    int acp = 0;
+    int acp_worker = argc > 1 ? acp_worker_arg(argv[argc - 1]) : 0;
+    if (acp_worker < 0) {
+        fprintf(stderr, "Error: invalid ACP worker lock\n");
+        return 1;
+    }
     if (acp_worker) argc--;
 
     /* Skills */
@@ -145,12 +148,13 @@ int main(int argc, char *argv[]) {
         } else if (strcmp(argv[i], "--acp") == 0) {
             acp = 1;
         } else if (strcmp(argv[i], "--session") == 0) {
-            session_arg = 1;
             if (i + 1 < argc && argv[i+1][0] != '-') {
                 session_id = argv[++i];
             } else {
                 session_id = ""; /* auto-generate */
             }
+        } else if (strncmp(argv[i], "--session=", 10) == 0) {
+            session_id = argv[i] + 10;
         } else if (strcmp(argv[i], "--continue") == 0) {
             do_continue = 1;
         } else if (strcmp(argv[i], "--fork") == 0) {
@@ -202,7 +206,7 @@ int main(int argc, char *argv[]) {
 
     if (do_print) output_fmt = "stream-json";
 
-    if (acp && !acp_worker && (session_arg || do_continue || do_fork || force_interactive || do_list || prompt)) {
+    if (acp && !acp_worker && (do_fork || force_interactive || do_list || prompt)) {
         fprintf(stderr, "--acp expects session and prompt settings from the client\n");
         return 2;
     }
