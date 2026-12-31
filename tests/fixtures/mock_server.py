@@ -82,7 +82,7 @@ class H(http.server.BaseHTTPRequestHandler):
                 self.end_headers()
                 w = self.wfile
                 for chunk in [
-                    'event: message_start\ndata: ' + json.dumps({'type':'message_start','message':{'id':'msg_acp_guard1','role':'assistant','content':[],'model':'test','usage':{'input_tokens':10,'output_tokens':0}}}) + '\n\n',
+                    'event: message_start\ndata: ' + json.dumps({'type':'message_start','message':{'id':'msg_acp_guard1','role':'assistant','content':[],'model':'test','usage':{'input_tokens':10,'output_tokens':0,'cache_read_input_tokens':3,'cache_creation_input_tokens':2}}}) + '\n\n',
                     'event: content_block_delta\ndata: ' + json.dumps({'type':'content_block_delta','index':0,'delta':{'type':'text_delta','text':'I will try a dangerous delete.'}}) + '\n\n',
                     'event: content_block_start\ndata: ' + json.dumps({'type':'content_block_start','index':1,'content_block':{'type':'tool_use','id':'toolu_acp_guard','name':'Bash','input':{}}}) + '\n\n',
                     'event: content_block_delta\ndata: ' + json.dumps({'type':'content_block_delta','index':1,'delta':{'type':'input_json_delta','partial_json': json.dumps({'command':'rm -rf /etc/acp-guard-test'})}}) + '\n\n',

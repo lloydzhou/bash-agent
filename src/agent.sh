@@ -1835,7 +1835,9 @@ acp_mode() {  # dispatcher：stdin(fd0)←acp_in 的 RESP 帧；回包经 acp_em
     trap 'ACP_SHUTDOWN=true' INT TERM
 
     exec 8< <(util_awk_run -f "$AWK_DIR/json.awk" -f "$AWK_DIR/protocol.awk" -f "$AWK_DIR/acp_in.awk")
-    local _id _method _sid _cwd _text _pid _fifo _sdir _csid _cpid
+    local _id _method _sid _cwd _text _pid _fifo _sdir _csid _cpid _model_id _models
+    _model_id="$(util_json_escape "$MODEL")"
+    _models="\"models\":{\"currentModelId\":\"$_model_id\",\"availableModels\":[{\"modelId\":\"$_model_id\",\"name\":\"$_model_id\"}]}"
     while util_read_msg <&8; do
         [[ "${ACP_SHUTDOWN:-}" == true ]] && break
         case "${REPLY_MESSAGE[0]}" in
@@ -1862,7 +1864,7 @@ acp_mode() {  # dispatcher：stdin(fd0)←acp_in 的 RESP 帧；回包经 acp_em
                         acp_prepare_session_dir "$_sid" "$_cwd"
                         acp_worker_start "$_sid" "$_cwd"
                         acp_session_set "$_sid" "$!" "$_cwd"
-                        acp_reply_result "$_id" "{\"sessionId\":\"$_sid\"}"
+                        acp_reply_result "$_id" "{\"sessionId\":\"$_sid\",$_models}"
                         ;;
                     session/resume)
                         # worker 已退出（崩溃/被杀）时先回收，否则仅凭 pid 非空会误判成
@@ -1878,7 +1880,7 @@ acp_mode() {  # dispatcher：stdin(fd0)←acp_in 的 RESP 帧；回包经 acp_em
                             rm -f "$_sdir/acp.busy" 2>/dev/null || true
                             acp_worker_start "$_sid" "$_cwd"
                             acp_session_set "$_sid" "$!" "$_cwd"
-                            acp_reply_result "$_id" "{}"
+                            acp_reply_result "$_id" "{$_models}"
                         fi
                         ;;
                     session/prompt)
