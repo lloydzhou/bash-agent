@@ -420,6 +420,136 @@ STATIC int bash_is_block_device_path(const char *path) {
            strncmp(dev, "nvme", 4) == 0;
 }
 
+typedef struct {
+    char delim[64];
+    int quoted;
+    int strip_tabs;
+} BashHeredoc;
+
+/* Find heredoc operators on one line, ignoring quoted text. Returns the
+ * number found, or -1 for an operator without a delimiter. */
+static int bash_heredocs_in_line(const char *line, size_t len, BashHeredoc *docs, int max) {
+    size_t i = 0;
+    int count = 0;
+    while (i < len) {
+        char ch = line[i];
+        if (ch == '\'') {
+            i++;
+            while (i < len && line[i] != '\'') i++;
+            i++;
+            continue;
+        }
+        if (ch == '"') {
+            i++;
+            while (i < len && line[i] != '"') {
+                if (line[i] == '\\') i++;
+                i++;
+            }
+            i++;
+            continue;
+        }
+        if (ch == '\\') { i += 2; continue; }
+        if (ch == '<' && i + 1 < len && line[i + 1] == '<' && (i + 2 >= len || line[i + 2] != '<')) {
+            size_t j = i + 2, start, dlen = 0;
+            char delim[64], dq = 0;
+            int strip_tabs = 0, quoted = 0;
+            if (j < len && line[j] == '-') { strip_tabs = 1; j++; }
+            while (j < len && (line[j] == ' ' || line[j] == '\t')) j++;
+            start = j;
+            while (j < len) {
+                char c = line[j];
+                if (dq) {
+                    if (c == dq) dq = 0;
+                    else if (c != '\\' || dq == '"') {
+                        if (dlen + 1 < sizeof(delim)) delim[dlen++] = c;
+                    }
+                    j++;
+                    continue;
+                }
+                if (c == '\'' || c == '"') { quoted = 1; dq = c; j++; continue; }
+                if (c == '\\') {
+                    quoted = 1;
+                    j++;
+                    if (j < len) {
+                        if (dlen + 1 < sizeof(delim)) delim[dlen++] = line[j];
+                        j++;
+                    }
+                    continue;
+                }
+                if (c == ' ' || c == '\t' || c == ';' || c == '&' || c == '|' || c == '<' || c == '>' ||
+                    c == '(' || c == ')') break;
+                if (dlen + 1 < sizeof(delim)) delim[dlen++] = c;
+                j++;
+            }
+            if (j == start || dlen == 0 || count >= max) return -1;
+            delim[dlen] = '\0';
+            memcpy(docs[count].delim, delim, dlen + 1);
+            docs[count].quoted = quoted;
+            docs[count].strip_tabs = strip_tabs;
+            count++;
+            i = j - 1;
+            continue;
+        }
+        i++;
+    }
+    return count;
+}
+
+/* Drop heredoc bodies: they are data, not commands. An unquoted body with
+ * $/backtick/backslash still expands, and an unterminated or unparseable
+ * heredoc leaves the script untouched. */
+static char *bash_strip_heredocs(const char *script) {
+    StrBuf out;
+    const char *r;
+    char *result;
+    if (!strstr(script, "<<")) return util_strdup(script);
+    sb_init(&out);
+    r = script;
+    while (*r) {
+        size_t len;
+        BashHeredoc docs[8];
+        int count, d;
+        const char *nl = strchr(r, '\n');
+        len = nl ? (size_t)(nl - r) : strlen(r);
+        count = bash_heredocs_in_line(r, len, docs, 8);
+        if (count < 0) { sb_free(&out); return util_strdup(script); }
+        sb_appendn(&out, r, len);
+        sb_append_char(&out, '\n');
+        r = nl ? nl + 1 : r + len;
+        for (d = 0; d < count; d++) {
+            int closed = 0;
+            while (*r) {
+                const char *end = strchr(r, '\n');
+                const char *cand = r;
+                size_t ll = end ? (size_t)(end - r) : strlen(r), cl = ll;
+                if (docs[d].strip_tabs) {
+                    while (cl > 0 && *cand == '\t') { cand++; cl--; }
+                }
+                if (cl > 0 && cand[cl - 1] == '\r') cl--;
+                if (cl == strlen(docs[d].delim) && memcmp(cand, docs[d].delim, cl) == 0) {
+                    r = end ? end + 1 : r + ll;
+                    closed = 1;
+                    break;
+                }
+                if (!docs[d].quoted) {
+                    size_t k;
+                    for (k = 0; k < ll; k++) {
+                        if (r[k] == '$' || r[k] == '`' || r[k] == '\\') {
+                            sb_free(&out);
+                            return util_strdup(script);
+                        }
+                    }
+                }
+                r = end ? end + 1 : r + ll;
+            }
+            if (!closed) { sb_free(&out); return util_strdup(script); }
+        }
+    }
+    result = util_strdup(out.data ? out.data : "");
+    sb_free(&out);
+    return result;
+}
+
 STATIC void bash_scan_segment(unsigned short *mask, const char *seg) {
     char *copy, *save = NULL, *tok;
     int redir = 0, path_bits = 4, flags = 0;
@@ -514,6 +644,11 @@ STATIC void bash_classify_required_mode(const char *cmd, char out[5]) {
     }
     lower = util_strdup(cmd);
     for (cursor = lower; *cursor; cursor++) *cursor = (char)tolower((unsigned char)*cursor);
+    {
+        char *stripped = bash_strip_heredocs(lower);
+        free(lower);
+        lower = stripped;
+    }
     for (cursor = lower; *cursor; cursor++) {
         if (cursor[0] == '\\' && cursor[1] == '\n') { cursor[0] = ' '; cursor[1] = ' '; }
     }

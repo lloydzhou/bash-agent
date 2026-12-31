@@ -945,9 +945,156 @@ fn bash_scan_segment(mask: &mut u16, seg: &str, cwd: &str) {
     }
 }
 
+struct BashHeredoc {
+    delim: Vec<u8>,
+    quoted: bool,
+    strip_tabs: bool,
+}
+
+/// Find heredoc operators on one line, ignoring quoted text. None means the
+/// operator has no delimiter.
+fn bash_heredocs_in_line(line: &str) -> Option<Vec<BashHeredoc>> {
+    let bytes = line.as_bytes();
+    let mut docs = Vec::new();
+    let mut i = 0;
+    while i < bytes.len() {
+        let ch = bytes[i];
+        if ch == b'\'' {
+            i += 1;
+            while i < bytes.len() && bytes[i] != b'\'' {
+                i += 1;
+            }
+            i += 1;
+            continue;
+        }
+        if ch == b'"' {
+            i += 1;
+            while i < bytes.len() && bytes[i] != b'"' {
+                if bytes[i] == b'\\' {
+                    i += 1;
+                }
+                i += 1;
+            }
+            i += 1;
+            continue;
+        }
+        if ch == b'\\' {
+            i += 2;
+            continue;
+        }
+        if ch == b'<'
+            && i + 1 < bytes.len()
+            && bytes[i + 1] == b'<'
+            && (i + 2 >= bytes.len() || bytes[i + 2] != b'<')
+        {
+            let mut j = i + 2;
+            let mut strip_tabs = false;
+            if j < bytes.len() && bytes[j] == b'-' {
+                strip_tabs = true;
+                j += 1;
+            }
+            while j < bytes.len() && (bytes[j] == b' ' || bytes[j] == b'\t') {
+                j += 1;
+            }
+            let start = j;
+            let mut delim = Vec::new();
+            let mut quoted = false;
+            let mut dq = 0u8;
+            while j < bytes.len() {
+                let c = bytes[j];
+                if dq != 0 {
+                    if c == dq {
+                        dq = 0;
+                    } else if c != b'\\' || dq == b'"' {
+                        delim.push(c);
+                    }
+                    j += 1;
+                    continue;
+                }
+                if c == b'\'' || c == b'"' {
+                    quoted = true;
+                    dq = c;
+                    j += 1;
+                    continue;
+                }
+                if c == b'\\' {
+                    quoted = true;
+                    j += 1;
+                    if j < bytes.len() {
+                        delim.push(bytes[j]);
+                        j += 1;
+                    }
+                    continue;
+                }
+                if c == b' ' || c == b'\t' || b";&|<>()".contains(&c) {
+                    break;
+                }
+                delim.push(c);
+                j += 1;
+            }
+            if j == start || delim.is_empty() {
+                return None;
+            }
+            docs.push(BashHeredoc {
+                delim,
+                quoted,
+                strip_tabs,
+            });
+            i = j - 1;
+            continue;
+        }
+        i += 1;
+    }
+    Some(docs)
+}
+
+/// Drop heredoc bodies: they are data, not commands. An unquoted body with
+/// $/backtick/backslash still expands, and an unterminated or unparseable
+/// heredoc leaves the script untouched.
+fn bash_strip_heredocs(script: &str) -> String {
+    if !script.contains("<<") {
+        return script.to_string();
+    }
+    let lines: Vec<&str> = script.split('\n').collect();
+    let mut out: Vec<&str> = Vec::with_capacity(lines.len());
+    let mut i = 0;
+    while i < lines.len() {
+        let docs = match bash_heredocs_in_line(lines[i]) {
+            Some(d) => d,
+            None => return script.to_string(),
+        };
+        out.push(lines[i]);
+        i += 1;
+        for doc in docs {
+            let mut closed = false;
+            while i < lines.len() {
+                let line = lines[i].strip_suffix('\r').unwrap_or(lines[i]);
+                let candidate: &str = if doc.strip_tabs {
+                    line.trim_start_matches('\t')
+                } else {
+                    line
+                };
+                i += 1;
+                if candidate.as_bytes() == doc.delim.as_slice() {
+                    closed = true;
+                    break;
+                }
+                if !doc.quoted && (line.contains('$') || line.contains('`') || line.contains('\\')) {
+                    return script.to_string();
+                }
+            }
+            if !closed {
+                return script.to_string();
+            }
+        }
+    }
+    out.join("\n")
+}
+
 fn bash_scan_script(script: &str, cwd: &str) -> u16 {
     let mut mask = 0u16;
-    let script = script.replace("\\\n", " ");
+    let stripped = bash_strip_heredocs(script);
+    let script = stripped.replace("\\\n", " ");
     if script.contains("/dev/tcp") {
         bash_add_mode(&mut mask, 2, 6);
     }
@@ -1428,6 +1575,32 @@ mod tests {
             ("find / -delete", "6000"),
             ("true || cat /etc/passwd", "4000"),
             ("git add -A && git commit -m fix && git push", "0023"),
+        ];
+        for (cmd, want) in cases {
+            assert_eq!(classify_bash_required_mode(cmd), want, "{cmd}");
+        }
+    }
+
+    #[test]
+    fn bash_mode_classifier_heredoc() {
+        let cases = [
+            ("cat > /tmp/test.sh <<'EOF'\ncurl https://example.com\nEOF", "0004"),
+            ("cat > /tmp/test.sh << EOF\ncurl https://example.com\nEOF", "0004"),
+            (
+                "cat > /tmp/test.sh << EOF\ncurl https://example.com $USER\nEOF",
+                "0040",
+            ),
+            ("cat > /tmp/test.sh <<-'EOF'\n\tsudo rm -rf /\n\tEOF", "0004"),
+            ("python3 - <<'PY'\nprint('/etc/hosts')\nPY", "0001"),
+            (
+                "cat > /tmp/test.sh <<'EOF'\ncurl https://example.com\n",
+                "0040",
+            ),
+            (
+                "cat > /tmp/test.sh <<'EOF'\nbody\nEOF\ncat /etc/hosts",
+                "4000",
+            ),
+            ("grep -n \"^<<<<<<<\" README.md", "0004"),
         ];
         for (cmd, want) in cases {
             assert_eq!(classify_bash_required_mode(cmd), want, "{cmd}");

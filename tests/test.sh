@@ -3692,6 +3692,8 @@ test_bash_mode_scanner() {
     eval "$(sed -n '/^tool_bash_add_mode()/,/^}/p' "$ROOT_DIR/src/agent.sh")"
     eval "$(sed -n '/^tool_bash_add_path()/,/^}/p' "$ROOT_DIR/src/agent.sh")"
     eval "$(sed -n '/^tool_bash_scan_segment()/,/^}/p' "$ROOT_DIR/src/agent.sh")"
+    eval "$(sed -n '/^tool_bash_heredocs_in_line()/,/^}/p' "$ROOT_DIR/src/agent.sh")"
+    eval "$(sed -n '/^tool_bash_strip_heredocs()/,/^}/p' "$ROOT_DIR/src/agent.sh")"
     eval "$(sed -n '/^tool_bash_scan_script()/,/^}/p' "$ROOT_DIR/src/agent.sh")"
     eval "$(sed -n '/^tool_bash_mode_normalize()/,/^}/p' "$ROOT_DIR/src/agent.sh")"
     eval "$(sed -n '/^tool_classify_bash_required_mode()/,/^}/p' "$ROOT_DIR/src/agent.sh")"
@@ -3872,6 +3874,24 @@ test_bash_mode_scanner() {
     # heredoc + workspace exec
     assert_mode "compound &&: heredoc to tmp + ws exec" \
         "cat > /tmp/test.sh << 'EOF' && bash /tmp/test.sh" "0001"
+
+    # heredoc 正文是数据，不再按命令扫描（引号定界符）
+    assert_mode "heredoc body: quoted delimiter is data" \
+        $'cat > /tmp/test.sh <<\'EOF\'\ncurl https://example.com\nEOF' "0004"
+    assert_mode "heredoc body: unquoted literal is data" \
+        $'cat > /tmp/test.sh << EOF\ncurl https://example.com\nEOF' "0004"
+    assert_mode "heredoc body: unquoted expansion still scanned" \
+        $'cat > /tmp/test.sh << EOF\ncurl https://example.com $USER\nEOF' "0040"
+    assert_mode "heredoc body: strip leading tabs (<<-)" \
+        $'cat > /tmp/test.sh <<-\'EOF\'\n\tsudo rm -rf /\n\tEOF' "0004"
+    assert_mode "heredoc body: python stdin heredoc is workspace exec" \
+        $'python3 - <<\'PY\'\nprint(\'/etc/hosts\')\nPY' "0001"
+    assert_mode "heredoc body: unterminated stays scanned" \
+        $'cat > /tmp/test.sh <<\'EOF\'\ncurl https://example.com\n' "0040"
+    assert_mode "heredoc body: following commands still scanned" \
+        $'cat > /tmp/test.sh <<\'EOF\'\nbody\nEOF\ncat /etc/hosts' "4000"
+    assert_mode "heredoc body: << inside quotes is not a heredoc" \
+        'grep -n "^<<<<<<<" src/agent.sh' "0004"
 
     # git 多段：add + commit + push（push 是 network write）
     assert_mode "compound 3-seg: git add && commit && push" \

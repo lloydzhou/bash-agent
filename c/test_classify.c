@@ -115,6 +115,16 @@ int main(void) {
     T("cat > /tmp/test.sh << 'EOF' && bash /tmp/test.sh", "0001");
     T("git add -A && git commit -m fix && git push",      "0023");
 
+    printf("\n=== heredoc bodies ===\n");
+    T("cat > /tmp/test.sh <<'EOF'\ncurl https://example.com\nEOF", "0004");
+    T("cat > /tmp/test.sh << EOF\ncurl https://example.com\nEOF", "0004");
+    T("cat > /tmp/test.sh << EOF\ncurl https://example.com $USER\nEOF", "0040");
+    T("cat > /tmp/test.sh <<-'EOF'\n\tsudo rm -rf /\n\tEOF", "0004");
+    T("python3 - <<'PY'\nprint('/etc/hosts')\nPY", "0001");
+    T("cat > /tmp/test.sh <<'EOF'\ncurl https://example.com\n", "0040");
+    T("cat > /tmp/test.sh <<'EOF'\nbody\nEOF\ncat /etc/hosts", "4000");
+    T("grep -n \"^<<<<<<<\" README.md", "0004");
+
     printf("\n=== native file guards ===\n");
     setenv("BASH_AGENT_BASH_MODE", "0467", 1);
     ToolResult guard = native_file_mode_guard("Read", "{\"path\":\"src/agent.sh\"}");

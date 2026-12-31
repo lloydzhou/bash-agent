@@ -774,8 +774,109 @@ tool_bash_scan_segment() {
     (( flags == 1 )) && tool_bash_add_mode 1 2
 }
 
+# Parse heredoc operators on one line (quote-aware). Prints one
+# "delim<TAB>quoted<TAB>strip_tabs" record per operator; returns 1 for syntax
+# this scanner does not understand.
+tool_bash_heredocs_in_line() {
+    local line="$1" n=${#1} i=0 quote="" ch j start delim quoted dq c strip_tabs docs=""
+    while (( i < n )); do
+        ch="${line:i:1}"
+        if [[ "$quote" == "'" ]]; then
+            [[ "$ch" == "'" ]] && quote=""
+            i=$((i+1))
+            continue
+        fi
+        if [[ "$quote" == '"' ]]; then
+            if [[ "$ch" == '\' ]]; then i=$((i+2)); continue; fi
+            [[ "$ch" == '"' ]] && quote=""
+            i=$((i+1))
+            continue
+        fi
+        if [[ "$ch" == '\' ]]; then i=$((i+2)); continue; fi
+        if [[ "$ch" == "'" || "$ch" == '"' ]]; then quote="$ch"; i=$((i+1)); continue; fi
+        if [[ "$ch" == '<' && "${line:i+1:1}" == '<' && "${line:i+2:1}" != '<' ]]; then
+            j=$((i+2))
+            strip_tabs=0
+            if [[ "${line:j:1}" == '-' ]]; then strip_tabs=1; j=$((j+1)); fi
+            while [[ "${line:j:1}" == ' ' || "${line:j:1}" == $'\t' ]]; do j=$((j+1)); done
+            start=$j
+            delim=""
+            quoted=0
+            dq=""
+            while (( j < n )); do
+                c="${line:j:1}"
+                if [[ -n "$dq" ]]; then
+                    if [[ "$c" == "$dq" ]]; then
+                        dq=""
+                    elif [[ "$c" != '\' || "$dq" == '"' ]]; then
+                        delim+="$c"
+                    fi
+                    j=$((j+1))
+                    continue
+                fi
+                if [[ "$c" == "'" || "$c" == '"' ]]; then quoted=1; dq="$c"; j=$((j+1)); continue; fi
+                if [[ "$c" == '\' ]]; then quoted=1; j=$((j+1)); delim+="${line:j:1}"; j=$((j+1)); continue; fi
+                case "$c" in
+                    ' '|$'\t'|';'|'&'|'|'|'<'|'>'|'('|')') break ;;
+                esac
+                delim+="$c"
+                j=$((j+1))
+            done
+            if (( j == start )) || [[ -z "$delim" ]]; then return 1; fi
+            docs+="$delim"$'\t'"$quoted"$'\t'"$strip_tabs"$'\n'
+            i=$((j-1))
+            continue
+        fi
+        i=$((i+1))
+    done
+    printf '%s' "$docs"
+}
+
+# Drop heredoc bodies so their text is not classified as commands. Quoted
+# delimiters make the body data; an unquoted body with $/backtick/backslash
+# still expands, and unparseable or unterminated heredocs are left untouched.
+tool_bash_strip_heredocs() {
+    local script="$1"
+    case "$script" in
+        *'<<'*) ;;
+        *) printf '%s' "$script"; return 0 ;;
+    esac
+    local line rec delim quoted strip_tabs candidate i=0 n closed docs
+    local -a lines=() out=()
+    while IFS= read -r line; do lines+=("$line"); done <<< "$script"
+    n=${#lines[@]}
+    while (( i < n )); do
+        line="${lines[i]}"
+        docs=$(tool_bash_heredocs_in_line "$line") || { printf '%s' "$script"; return 0; }
+        out+=("$line")
+        i=$((i+1))
+        while IFS= read -r rec; do
+            [[ -z "$rec" ]] && continue
+            IFS=$'\t' read -r delim quoted strip_tabs <<< "$rec"
+            closed=0
+            while (( i < n )); do
+                candidate="${lines[i]}"
+                i=$((i+1))
+                if (( strip_tabs )); then
+                    while [[ "$candidate" == $'\t'* ]]; do candidate="${candidate#$'\t'}"; done
+                fi
+                if [[ "$candidate" == "$delim" ]]; then closed=1; break; fi
+                if (( ! quoted )); then
+                    case "$candidate" in
+                        *'$'*|*'`'*|*'\'*) printf '%s' "$script"; return 0 ;;
+                    esac
+                fi
+            done
+            (( closed )) || { printf '%s' "$script"; return 0; }
+        done <<< "$docs"
+    done
+    local IFS=$'\n'
+    printf '%s' "${out[*]}"
+}
+
 tool_bash_scan_script() {
     local script="$1" normalized segment
+    script=$(tool_bash_strip_heredocs "$script")
     script=${script//$'\\\n'/ }
     [[ "$script" == *'/dev/tcp'* ]] && tool_bash_add_mode 2 6
     normalized=${script//&&/$'\n'}

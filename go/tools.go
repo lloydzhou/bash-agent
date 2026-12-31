@@ -490,8 +490,143 @@ func toolBashScanSegment(mask *int, seg string, cwd string) {
 	}
 }
 
+type bashHeredoc struct {
+	delim     string
+	quoted    bool
+	stripTabs bool
+}
+
+// bashHeredocsInLine finds heredoc operators on one line, ignoring quoted
+// text. ok is false for an operator without a delimiter.
+func bashHeredocsInLine(line string) (docs []bashHeredoc, ok bool) {
+	for i := 0; i < len(line); {
+		ch := line[i]
+		if ch == '\'' {
+			i++
+			for i < len(line) && line[i] != '\'' {
+				i++
+			}
+			i++
+			continue
+		}
+		if ch == '"' {
+			i++
+			for i < len(line) && line[i] != '"' {
+				if line[i] == '\\' {
+					i++
+				}
+				i++
+			}
+			i++
+			continue
+		}
+		if ch == '\\' {
+			i += 2
+			continue
+		}
+		if ch == '<' && i+1 < len(line) && line[i+1] == '<' && (i+2 >= len(line) || line[i+2] != '<') {
+			j := i + 2
+			stripTabs := false
+			if j < len(line) && line[j] == '-' {
+				stripTabs = true
+				j++
+			}
+			for j < len(line) && (line[j] == ' ' || line[j] == '\t') {
+				j++
+			}
+			start := j
+			delim := ""
+			quoted := false
+			var dq byte
+			for j < len(line) {
+				c := line[j]
+				if dq != 0 {
+					if c == dq {
+						dq = 0
+					} else if c != '\\' || dq == '"' {
+						delim += string(c)
+					}
+					j++
+					continue
+				}
+				if c == '\'' || c == '"' {
+					quoted = true
+					dq = c
+					j++
+					continue
+				}
+				if c == '\\' {
+					quoted = true
+					j++
+					if j < len(line) {
+						delim += string(line[j])
+						j++
+					}
+					continue
+				}
+				if c == ' ' || c == '\t' || strings.IndexByte(";&|<>()", c) >= 0 {
+					break
+				}
+				delim += string(c)
+				j++
+			}
+			if j == start || delim == "" {
+				return nil, false
+			}
+			docs = append(docs, bashHeredoc{delim: delim, quoted: quoted, stripTabs: stripTabs})
+			i = j - 1
+			continue
+		}
+		i++
+	}
+	return docs, true
+}
+
+// bashStripHeredocs drops heredoc bodies: they are data, not commands. An
+// unquoted body containing $/backtick/backslash still expands, and an
+// unterminated or unparseable heredoc, leaves the script untouched.
+func bashStripHeredocs(script string) string {
+	if !strings.Contains(script, "<<") {
+		return script
+	}
+	lines := strings.Split(script, "\n")
+	out := make([]string, 0, len(lines))
+	i := 0
+	for i < len(lines) {
+		docs, ok := bashHeredocsInLine(lines[i])
+		if !ok {
+			return script
+		}
+		out = append(out, lines[i])
+		i++
+		for _, doc := range docs {
+			closed := false
+			for i < len(lines) {
+				line := strings.TrimSuffix(lines[i], "\r")
+				candidate := line
+				if doc.stripTabs {
+					candidate = strings.TrimLeft(line, "\t")
+				}
+				i++
+				if candidate == doc.delim {
+					closed = true
+					break
+				}
+				if !doc.quoted && strings.ContainsAny(line, "$`\\") {
+					return script
+				}
+			}
+			if !closed {
+				return script
+			}
+		}
+	}
+	return strings.Join(out, "\n")
+}
+
 func toolBashScanScript(script string, cwd string) int {
 	mask := 0
+	script = bashStripHeredocs(script)
 	script = strings.ReplaceAll(script, "\\\n", " ")
 	if strings.Contains(script, "/dev/tcp") {
 		toolBashAddMode(&mask, 2, 6)
