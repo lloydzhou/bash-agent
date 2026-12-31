@@ -453,7 +453,9 @@ static void *run_turn(void *arg) {
                 kill(-turn->pid, SIGKILL);
             }
         }
-        if (poll(&output, 1, 100) > 0) {
+        int ready = poll(&output, 1, 100);
+        if (ready < 0 && errno == EINTR) continue;
+        if (ready > 0) {
             if (output.revents & POLLIN) {
                 if (read_lines(output.fd, &pending, handle_event, turn) == 0) output.fd = -1;
             } else if (output.revents & (POLLHUP | POLLERR | POLLNVAL)) output.fd = -1;
@@ -576,6 +578,7 @@ static void start_turn(Server *server, Session *session, const char *id, const S
             return;
         }
         kill(-turn->pid, SIGKILL);
+        signal_turn_tools(turn->pid, SIGKILL);
         while (waitpid(turn->pid, NULL, 0) < 0 && errno == EINTR) {}
         free(turn->id);
     }
@@ -831,7 +834,10 @@ int acp_run(const char *exe, const char *const *args, size_t arg_count,
         }
         io[1].fd = has_output() ? STDOUT_FILENO : -1;
         int ready = poll(io, 2, 100);
-        if (ready < 0 && errno != EINTR) break;
+        if (ready < 0) {
+            if (errno == EINTR) continue;
+            break;
+        }
         if (io[0].revents & POLLIN) {
             ssize_t len = read_lines(STDIN_FILENO, &pending, handle_request, &server);
             if (!len || (len < 0 && errno != EINTR && errno != EAGAIN)) break;
