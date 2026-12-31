@@ -172,17 +172,21 @@ def check(binary, env, cwd):
 
 
 def main():
-    binary = str(Path(sys.argv[1]).resolve())
+    binary = Path(sys.argv[1]).resolve()
     with tempfile.TemporaryDirectory(prefix="acp-ports-") as temp:
         cwd = Path(temp, "working dir")
         cwd.mkdir()
+        install_dir = Path(temp, "bin")
+        install_dir.mkdir()
+        install_dir.joinpath(binary.name).symlink_to(binary)
         with _HTTPD_CLASS(("127.0.0.1", 0), H) as server:
             threading.Thread(target=server.serve_forever, daemon=True).start()
             env = os.environ.copy()
+            env["PATH"] = os.pathsep.join((os.path.relpath(install_dir), env.get("PATH", os.defpath)))
             env.update(BASH_AGENT_HOME=temp, BASH_AGENT_BASH_MODE="0467", ANTHROPIC_API_KEY="test",
                        ANTHROPIC_BASE_URL=f"http://127.0.0.1:{server.server_port}/v1")
             try:
-                check(binary, env, str(cwd))
+                check(binary.name, env, str(cwd))
             finally:
                 server.shutdown()
     print(f"ACP port tests passed for {binary}")

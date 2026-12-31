@@ -427,7 +427,7 @@ static void start_turn(Server *server, Session *session, const char *id, const S
                 sigemptyset(&sigs);
                 if (!err) err = posix_spawnattr_setsigmask(&attr, &sigs);
                 if (!err) err = posix_spawnattr_setflags(&attr, POSIX_SPAWN_SETPGROUP | POSIX_SPAWN_SETSIGDEF | POSIX_SPAWN_SETSIGMASK);
-                if (!err) err = posix_spawnp(&turn->pid, server->argv[0], &actions, &attr, server->argv, environ);
+                if (!err) err = posix_spawn(&turn->pid, server->argv[0], &actions, &attr, server->argv, environ);
                 posix_spawnattr_destroy(&attr);
             }
             posix_spawn_file_actions_destroy(&actions);

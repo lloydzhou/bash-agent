@@ -29,6 +29,7 @@
 #include <signal.h>
 #include <unistd.h>
 #include <termios.h>
+#include <sys/stat.h>
 
 static void usage(const char *prog) {
     fprintf(stderr, "Usage: %s [options] [prompt]\n", prog);
@@ -69,6 +70,25 @@ static void crash_handler(int sig) {
     signal(sig, SIG_DFL);
     raise(sig);
     _exit(128 + sig); /* 理论上不会到达 */
+}
+
+/* Resolve the executable before an ACP turn changes the working directory. */
+static char *acp_executable(const char *program) {
+    if (strchr(program, '/')) return realpath(program, NULL);
+    const char *env_path = getenv("PATH");
+    char *path = util_strdup(env_path ? env_path : "/usr/bin:/bin");
+    char *rest = path;
+    char *dir, *resolved = NULL;
+    while (!resolved && (dir = strsep(&rest, ":"))) {
+        char *candidate = util_path_join(*dir ? dir : ".", program);
+        struct stat info;
+        if (stat(candidate, &info) == 0 && S_ISREG(info.st_mode) && access(candidate, X_OK) == 0) {
+            resolved = realpath(candidate, NULL);
+        }
+        free(candidate);
+    }
+    free(path);
+    return resolved;
 }
 
 static volatile int *acp_interrupted;
@@ -279,9 +299,14 @@ int main(int argc, char *argv[]) {
     const char *home = (env_home && env_home[0]) ? env_home : util_env("HOME", util_home_dir());
 
     if (acp && !acp_worker) {
-        char *exe = strchr(argv[0], '/') ? realpath(argv[0], NULL) : NULL;
-        int status = acp_run(exe ? exe : argv[0], (const char *const *)argv + 1,
-                             (size_t)argc - 1, effective_model, home, "cagent", auth_missing);
+        char *exe = acp_executable(argv[0]);
+        int status = 1;
+        if (exe) {
+            status = acp_run(exe, (const char *const *)argv + 1, (size_t)argc - 1,
+                             effective_model, home, "cagent", auth_missing);
+        } else {
+            fprintf(stderr, "Error: could not resolve cagent executable\n");
+        }
         free(exe);
         free(effective_model);
         free(effective_api_key);
