@@ -3649,7 +3649,7 @@ test_acp_big_output_concurrent() {
     acp_kill_b
 }
 
-# T10: session/resume — 存在 {} / 不存在 -32002
+# T10: session/resume — 存在时返回当前模型 / 不存在返回 -32002
 test_acp_resume() {
     acp_start "$PORT"
     acp_new_session || { red "ACP resume: session failed"; ((FAIL++)) || true; acp_kill; return; }
@@ -3661,14 +3661,17 @@ test_acp_resume() {
     acp_readline 5 || true
     acp_send '{"jsonrpc":"2.0","id":1,"method":"session/resume","params":{"sessionId":"'"$ACP_SID"'","cwd":"'"$ACP_CWD"'","mcpServers":[]}}'
     local ok_exist=false
-    acp_readline 8 && [[ "$ACP_LINE" == *'"id":1,'* && "$ACP_LINE" == *'"result":{}'* ]] && ok_exist=true
+    if acp_readline 8 && [[ "$ACP_LINE" == *'"id":1,"result":{'* ]] &&
+        grep -Eq '"currentModelId":"[^"]+"' <<< "$ACP_LINE"; then
+        ok_exist=true
+    fi
     acp_send '{"jsonrpc":"2.0","id":2,"method":"session/resume","params":{"sessionId":"acp-missing-0000","cwd":"'"$ACP_CWD"'","mcpServers":[]}}'
     local ok_missing=false
     acp_readline 8 && [[ "$ACP_LINE" == *'"id":2,'* && "$ACP_LINE" == *'-32002'* ]] && ok_missing=true
     if $ok_exist && $ok_missing; then
-        green "ACP resume: 已存在 → {}；不存在 → -32002"; ((PASS++)) || true
+        green "ACP resume: 已存在 → 当前模型；不存在 → -32002"; ((PASS++)) || true
     else
-        red "ACP resume: 已存在 → {}；不存在 → -32002"; echo "  exist=$ok_exist missing=$ok_missing"; ((FAIL++)) || true
+        red "ACP resume: 已存在 → 当前模型；不存在 → -32002"; echo "  exist=$ok_exist missing=$ok_missing"; ((FAIL++)) || true
     fi
     acp_kill
 }
