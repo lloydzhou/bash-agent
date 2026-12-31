@@ -17,7 +17,7 @@
 #   error         → 记录 err_msg（不输出；DONE 时回 JSON-RPC error -32603）
 #   sub_agent_start          → tool_call(toolCallId "sub:<sid>", kind think)
 #   sub_agent_result         → tool_call_update(completed/failed, content 为子代理 text)
-#   usage          → _bash-agent/usage 通知（webagent 消费；其他 client 忽略）
+#   usage          → 本轮用量合计（DONE 回包）和 webagent 的 _bash-agent/usage 通知
 #   session_start/context_update/retry/async_task_result/sub_agent_end → 忽略（P1）
 #   depth>0 的 EVT（子代理内部事件）不映射（P5 再做嵌套 transcript）
 #
@@ -129,6 +129,7 @@ function acp_meta(name, input,    cmd, fp, off, pat, desc) {
         open_tc[sid] = ""
         last_stop[sid] = ""
         err_msg[sid] = ""
+        usage_input[sid] = usage_output[sid] = usage_read[sid] = usage_write[sid] = 0
         for (k in tc_name) {
             split(k, ka, SUBSEP)
             if (ka[1] == sid) delete tc_name[k]
@@ -153,7 +154,15 @@ function acp_meta(name, input,    cmd, fp, off, pat, desc) {
                 acp_update(sid, "{\"sessionUpdate\":\"tool_call_update\",\"toolCallId\":\"" escape_json_string(tc[i]) "\",\"status\":\"failed\",\"content\":" acp_tool_content("cancelled") acp_name_meta(tc_name[sid, tc[i]]) "}")
                 delete tc_name[sid, tc[i]]
             }
-            acp_out("{\"jsonrpc\":\"2.0\",\"id\":" reqid ",\"result\":{\"stopReason\":\"" acp_stop_reason(last_stop[sid]) "\"}}")
+            # 输入、输出和缓存使用独立计费桶；总数包含缓存读写。
+            total = usage_input[sid] + usage_output[sid] + usage_read[sid] + usage_write[sid]
+            usage = ""
+            if (total > 0) {
+                usage = sprintf(",\"usage\":{\"inputTokens\":%.0f,\"outputTokens\":%.0f," \
+                    "\"cachedReadTokens\":%.0f,\"cachedWriteTokens\":%.0f,\"totalTokens\":%.0f}",
+                    usage_input[sid], usage_output[sid], usage_read[sid], usage_write[sid], total)
+            }
+            acp_out("{\"jsonrpc\":\"2.0\",\"id\":" reqid ",\"result\":{\"stopReason\":\"" acp_stop_reason(last_stop[sid]) "\"" usage "}}")
         }
         turn_open[sid] = 0
         open_tc[sid] = ""
@@ -190,6 +199,10 @@ function acp_meta(name, input,    cmd, fp, off, pat, desc) {
     } else if (et == "stop") {
         last_stop[sid] = extract_str(ev, "reason")
     } else if (et == "usage") {
+        usage_input[sid] += extract_num(ev, "input_tokens")
+        usage_output[sid] += extract_num(ev, "output_tokens")
+        usage_read[sid] += extract_num(ev, "cache_read_input_tokens")
+        usage_write[sid] += extract_num(ev, "cache_creation_input_tokens")
         # bash-agent 扩展通知（ACP 规范外）：webagent 转 usage 事件注入 HUD；其他 client 忽略
         acp_out("{\"jsonrpc\":\"2.0\",\"method\":\"_bash-agent/usage\",\"params\":" ev "}")
     } else if (et == "error") {
@@ -212,7 +225,7 @@ function acp_meta(name, input,    cmd, fp, off, pat, desc) {
         delete tc_name[sid, "sub:" subs]
         acp_tc_remove(sid, "sub:" subs)
     }
-    # session_start / context_update / retry / usage / async_task_result / sub_agent_end → 忽略（P1）
+    # session_start / context_update / retry / async_task_result / sub_agent_end → 忽略（P1）
 }
 
 END { fflush() }

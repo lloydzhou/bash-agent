@@ -32,7 +32,7 @@ FIFO="$_TMP/stdin.fifo"; OUT="$_TMP/stdout.log"
 rm -f "$FIFO"; mkfifo "$FIFO"
 : > "$OUT"
 BASH_AGENT_HOME="$TEST_HOME" ANTHROPIC_BASE_URL="$BASE/v1" ANTHROPIC_API_KEY=test \
-    bash "$AGENT" --acp < "$FIFO" > "$OUT" 2>"$_TMP/stderr.log" &
+    bash "$AGENT" --acp --model acp-test-model < "$FIFO" > "$OUT" 2>"$_TMP/stderr.log" &
 AGENT_PID=$!
 OFF=0
 exec 20>"$FIFO"
@@ -125,6 +125,8 @@ if readline 10; then
     show "$LINE" "$_TMP/s1.log"
     SID="$(sed -n 's/.*"sessionId":"\([^"]*\)".*/\1/p' <<< "$LINE")"
     [[ -n "$SID" ]] && green "session/new → sessionId=$SID" || { red "session/new 未返回 sessionId"; exit 1; }
+    grep -q '"currentModelId":"acp-test-model"' <<< "$LINE" \
+        && green "session/new 返回当前模型" || red "session/new 缺少当前模型"
 else
     red "session/new 无回包"; exit 1
 fi
@@ -163,6 +165,14 @@ if collect 3 "$_TMP/s3.log" 40; then
         && grep -q '"stopReason":"end_turn"' "$_TMP/s3.log" \
         && green "tool_call → tool_call_update(failed, guard 拦截) → end_turn（带 _meta 工具名）" \
         || red "guard 拦截序列不完整"
+    python3 -c '
+import json, sys
+frames = [json.loads(line) for line in open(sys.argv[1])]
+assert frames[-1]["result"]["usage"] == dict(inputTokens=20, outputTokens=20,
+                                           cachedReadTokens=3, cachedWriteTokens=2, totalTokens=45)
+assert sum(frame.get("method") == "_bash-agent/usage" for frame in frames) == 2
+' "$_TMP/s3.log" \
+        && green "本轮两次调用用量合计，保留原通知" || red "用量不完整或混入上一轮"
 else
     red "guard 场景未收到回包"
 fi
@@ -215,7 +225,7 @@ if [[ -n "$WORKER_PID" ]]; then
     kill -9 "$WORKER_PID" 2>/dev/null; sleep 0.5
     send '{"jsonrpc":"2.0","id":6,"method":"session/resume","params":{"sessionId":"'"$SID"'","cwd":"'"$SESSION_CWD"'","mcpServers":[]}}'
     if collect 6 "$_TMP/s6.log" 15; then
-        grep -q '"id":6,"result"' "$_TMP/s6.log" \
+        grep -q '"id":6,"result".*"currentModelId":"acp-test-model"' "$_TMP/s6.log" \
             && green "worker 崩溃后 session/resume 成功（不再误报 already active）" \
             || red "resume 被拒绝: $(head -1 "$_TMP/s6.log")"
     else
