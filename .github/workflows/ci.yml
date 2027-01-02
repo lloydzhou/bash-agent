@@ -186,12 +186,13 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y gcc-aarch64-linux-gnu
 
+      # Run Cargo from the checkout root so CI uses crates.io.
       - name: Build rustagent (macOS)
         if: runner.os == 'macOS'
         run: |
           mkdir -p dist
-          cd rust && cargo build --release --target ${{ matrix.target }}
-          cp target/${{ matrix.target }}/release/${{ matrix.bin }} ../dist/rustagent-${{ matrix.suffix }}${{ matrix.ext }}
+          cargo build --manifest-path rust/Cargo.toml --release --target ${{ matrix.target }}
+          cp rust/target/${{ matrix.target }}/release/${{ matrix.bin }} dist/rustagent-${{ matrix.suffix }}${{ matrix.ext }}
 
       - name: Build rustagent (linux, Ubuntu 20.04 container)
         if: matrix.runner == 'ubuntu-latest'
@@ -210,8 +211,8 @@ jobs:
                 export CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_LINKER=aarch64-linux-gnu-gcc
               fi
               mkdir -p dist
-              cd rust && cargo build --release --target ${{ matrix.target }}
-              cp target/${{ matrix.target }}/release/${{ matrix.bin }} ../dist/rustagent-${{ matrix.suffix }}${{ matrix.ext }}
+              cargo build --manifest-path rust/Cargo.toml --release --target ${{ matrix.target }}
+              cp rust/target/${{ matrix.target }}/release/${{ matrix.bin }} dist/rustagent-${{ matrix.suffix }}${{ matrix.ext }}
             '
 
       - name: Test rustagent ACP (linux amd64 only)
