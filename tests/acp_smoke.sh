@@ -1,14 +1,19 @@
 #!/usr/bin/env bash
 # ACP stdio 冒烟测试 — 独立可跑，不需要 Zed / t3code。
-# 用法: bash tests/acp_smoke.sh
+# 用法: bash tests/acp_smoke.sh [agent-binary]
 #
-# 流程: 起 mock LLM server → spawn `agent.sh --acp` → 模拟 ACP client 走
+# 流程: 起 mock LLM server → spawn `agent --acp` → 模拟 ACP client 走
 # initialize → session/new → prompt(回复) → prompt(guard 拦截) →
 # prompt+cancel(取消) → EOF 退出，实时打印 agent 发出的每一帧。
 set -u
 cd "$(dirname "$0")/.."
-ROOT_DIR="$PWD"
-AGENT="$ROOT_DIR/src/agent.sh"
+AGENT="${1:-./src/agent.sh}"
+case "$AGENT" in
+    *.sh) AGENT_CMD=(bash "$AGENT");;
+    # webagent forwards these startup hints and selects the session via ACP.
+    *) AGENT_CMD=("$AGENT" --continue --session=acp-startup-hint);;
+esac
+AGENT_PID=""
 
 PORT=${ACP_SMOKE_PORT:-9899}
 BASE="http://localhost:$PORT"
@@ -20,22 +25,20 @@ PASS=0; FAIL=0
 green() { printf '\033[32m✓ %s\033[0m\n' "$1"; ((PASS++)) || true; }
 red()   { printf '\033[31m✗ %s\033[0m\n' "$1"; ((FAIL++)) || true; }
 cleanup() { stop_agent; [[ -n "${MOCK_PID:-}" ]] && kill "$MOCK_PID" 2>/dev/null; rm -rf "$_TMP" "$TEST_HOME" "$SESSION_CWD"; }
-trap cleanup EXIT
 
-# ---------- mock LLM server ----------
-BASH_AGENT_TEST_PORT="$PORT" python3 tests/fixtures/mock_server.py & MOCK_PID=$!
-sleep 1
-curl -sS "$BASE/" 2>/dev/null | grep -q ok || { echo "mock server 启动失败"; exit 1; }
-
-# ---------- spawn agent --acp ----------
-FIFO="$_TMP/stdin.fifo"; OUT="$_TMP/stdout.log"
-rm -f "$FIFO"; mkfifo "$FIFO"
-: > "$OUT"
-BASH_AGENT_HOME="$TEST_HOME" ANTHROPIC_BASE_URL="$BASE/v1" ANTHROPIC_API_KEY=test \
-    bash "$AGENT" --acp --model acp-test-model < "$FIFO" > "$OUT" 2>"$_TMP/stderr.log" &
-AGENT_PID=$!
-OFF=0
-exec 20>"$FIFO"
+start_agent() {
+    local name="$1"
+    shift
+    FIFO="$_TMP/$name.fifo"; OUT="$_TMP/$name.log"
+    mkfifo "$FIFO"
+    : > "$OUT"
+    BASH_AGENT_HOME="$TEST_HOME" ANTHROPIC_BASE_URL="$BASE/v1" ANTHROPIC_API_KEY=test \
+        BASH_AGENT_BASH_MODE=0467 "$@" "${AGENT_CMD[@]}" --acp --model acp-test-model \
+        < "$FIFO" > "$OUT" 2>"$_TMP/$name.stderr" &
+    AGENT_PID=$!
+    OFF=0
+    exec 20>"$FIFO"
+}
 
 send() { printf '%s\n' "$1" >&20 2>/dev/null; }
 
@@ -98,7 +101,8 @@ collect() {  # $1=reqid $2=帧文件 $3=timeout秒 → 读到该 id 的回包为
 }
 
 stop_agent() {
-    exec 20>&- 2>/dev/null
+    [[ -n "$AGENT_PID" ]] || return 0
+    { exec 20>&-; } 2>/dev/null
     local i
     for i in 1 2 3 4 5 6 7 8 9 10; do
         kill -0 "$AGENT_PID" 2>/dev/null || break
@@ -107,7 +111,17 @@ stop_agent() {
     kill -0 "$AGENT_PID" 2>/dev/null && kill "$AGENT_PID" 2>/dev/null
     wait "$AGENT_PID" 2>/dev/null
     ACP_EXIT=$?
+    AGENT_PID=""
 }
+
+trap cleanup EXIT
+
+# ---------- mock LLM server ----------
+BASH_AGENT_TEST_PORT="$PORT" python3 tests/fixtures/mock_server.py & MOCK_PID=$!
+sleep 1
+curl -sS "$BASE/" 2>/dev/null | grep -q ok || { echo "mock server 启动失败"; exit 1; }
+
+start_agent stdout
 
 echo "═══ ACP 冒烟测试: agent --acp over stdio (mock LLM: :$PORT) ═══"
 
@@ -160,7 +174,7 @@ echo "── prompt: ACP_GUARD_MARKER (Bash 危险命令 → guard 拦截)"
 send '{"jsonrpc":"2.0","id":3,"method":"session/prompt","params":{"sessionId":"'"$SID"'","prompt":[{"type":"text","text":"ACP_GUARD_MARKER"}]}}'
 if collect 3 "$_TMP/s3.log" 40; then
     grep -q '"sessionUpdate":"tool_call"' "$_TMP/s3.log" \
-        && grep -q '"sessionUpdate":"tool_call_update","toolCallId":"toolu_acp_guard","status":"failed"' "$_TMP/s3.log" \
+        && grep -q '"sessionUpdate":"tool_call_update","toolCallId":"toolu_acp_guard".*"status":"failed"' "$_TMP/s3.log" \
         && grep -q '"_meta":{"bash-agent":{"name":"Bash"}}' "$_TMP/s3.log" \
         && grep -q '"stopReason":"end_turn"' "$_TMP/s3.log" \
         && green "tool_call → tool_call_update(failed, guard 拦截) → end_turn（带 _meta 工具名）" \
@@ -203,8 +217,8 @@ else
     red "非法 method 无回包"
 fi
 
-# ---------- 场景 6: worker 崩溃后可 resume（issue #116-4）----------
-echo "── kill -9 worker → session/resume 成功 → prompt 正常"
+# ---------- 场景 6: 会话恢复（Bash 额外验证 issue #116-4）----------
+echo "── session/resume → prompt 正常"
 # worker = dispatcher 的 bash 子进程中「子进程含非 awk」的那个
 # （另两个 bash 子进程是 acp_out/acp_in 的进程替换包装，只 fork awk）
 find_worker() {
@@ -218,35 +232,48 @@ find_worker() {
     done
     return 1
 }
-WORKER_PID="$(find_worker)"
-NOTIFY_PID_FILE="$(find "$TEST_HOME" -name notify.pid -path "*${SID}*" 2>/dev/null | head -1)"
-NOTIFY_PID="$(cat "$NOTIFY_PID_FILE" 2>/dev/null)"
-if [[ -n "$WORKER_PID" ]]; then
-    kill -9 "$WORKER_PID" 2>/dev/null; sleep 0.5
-    send '{"jsonrpc":"2.0","id":6,"method":"session/resume","params":{"sessionId":"'"$SID"'","cwd":"'"$SESSION_CWD"'","mcpServers":[]}}'
-    if collect 6 "$_TMP/s6.log" 15; then
-        grep -q '"id":6,"result".*"currentModelId":"acp-test-model"' "$_TMP/s6.log" \
-            && green "worker 崩溃后 session/resume 成功（不再误报 already active）" \
-            || red "resume 被拒绝: $(head -1 "$_TMP/s6.log")"
-    else
-        red "resume 无回包"
+NOTIFY_PID=""
+if [[ "$AGENT" != *.sh ]]; then
+    # 编译版按轮启动 worker。重启 ACP 主进程后仍应能恢复会话。
+    stop_agent
+    [[ "$ACP_EXIT" == "0" ]] || red "恢复前首次退出码非 0: $ACP_EXIT"
+    saved=$(find "$TEST_HOME" -type d -name "$SID" -print | head -1)
+    if [[ -z "$saved" ]] || ! mv "$saved" "${saved%/*}/-draft"; then
+        red "无法准备以连字符开头的会话 ID"
+        exit 1
     fi
-    if [[ -n "$NOTIFY_PID" ]]; then
-        kill -0 "$NOTIFY_PID" 2>/dev/null \
-            && red "notify 子 shell 未被 reap 清理（pid=$NOTIFY_PID）" \
-            || green "worker 的 notify 子 shell 已清理"
-    fi
-    sleep 1
-    send '{"jsonrpc":"2.0","id":7,"method":"session/prompt","params":{"sessionId":"'"$SID"'","prompt":[{"type":"text","text":"Hello after resume"}]}}'
-    if collect 7 "$_TMP/s6b.log" 30; then
-        grep -q '"id":7,"result":{"stopReason":"end_turn"' "$_TMP/s6b.log" \
-            && green "resume 后 prompt 正常 (end_turn)" \
-            || red "resume 后 prompt 回包异常"
-    else
-        red "resume 后 prompt 无回包"
-    fi
+    SID=-draft
+    start_agent resume
+elif WORKER_PID="$(find_worker)"; then
+    NOTIFY_PID_FILE="$(find "$TEST_HOME" -name notify.pid -path "*${SID}*" 2>/dev/null | head -1)"
+    NOTIFY_PID="$(cat "$NOTIFY_PID_FILE" 2>/dev/null)"
+    kill -9 "$WORKER_PID" 2>/dev/null
+    sleep 0.5
 else
-    red "找不到 worker pid（跳过 resume 场景）"
+    red "找不到 worker pid"
+    exit 1
+fi
+send '{"jsonrpc":"2.0","id":6,"method":"session/resume","params":{"sessionId":"'"$SID"'","cwd":"'"$SESSION_CWD"'","mcpServers":[]}}'
+if collect 6 "$_TMP/s6.log" 15; then
+    grep -q '"id":6,"result".*"currentModelId":"acp-test-model"' "$_TMP/s6.log" \
+        && green "session/resume 成功并返回当前模型" \
+        || red "resume 被拒绝: $(head -1 "$_TMP/s6.log")"
+else
+    red "resume 无回包"
+fi
+if [[ -n "$NOTIFY_PID" ]]; then
+    kill -0 "$NOTIFY_PID" 2>/dev/null \
+        && red "notify 子 shell 未被 reap 清理（pid=$NOTIFY_PID）" \
+        || green "worker 的 notify 子 shell 已清理"
+fi
+sleep 1
+send '{"jsonrpc":"2.0","id":7,"method":"session/prompt","params":{"sessionId":"'"$SID"'","prompt":[{"type":"text","text":"Hello after resume"}]}}'
+if collect 7 "$_TMP/s6b.log" 30; then
+    grep -q '"id":7,"result":{"stopReason":"end_turn"' "$_TMP/s6b.log" \
+        && green "resume 后 prompt 正常 (end_turn)" \
+        || red "resume 后 prompt 回包异常"
+else
+    red "resume 后 prompt 无回包"
 fi
 
 # ---------- 场景 7: EOF 退出 ----------
@@ -256,34 +283,58 @@ stop_agent
 
 # ---------- 场景 8: killpg(SIGTERM) 不丢回包（issue #116-5）----------
 echo "── killpg(SIGTERM) 进行中 prompt → stopReason=cancelled 仍送达"
-OUT2="$_TMP/stdout2.log"; FIFO2="$_TMP/stdin2.fifo"
-: > "$OUT2"; : > "$_TMP/stderr2.log"; rm -f "$FIFO2"; mkfifo "$FIFO2"
 # setsid 让 agent 独立成进程组，才能用 killpg 精确复现 webagent 的 terminate()
-BASH_AGENT_HOME="$TEST_HOME" ANTHROPIC_BASE_URL="$BASE/v1" ANTHROPIC_API_KEY=test \
-    python3 -c 'import os,sys; os.setsid(); os.execvp(sys.argv[1], sys.argv[1:])' \
-    bash "$AGENT" --acp < "$FIFO2" > "$OUT2" 2>"$_TMP/stderr2.log" &
-AGENT2_PID=$!
-exec 20>&- 2>/dev/null; exec 20>"$FIFO2"
-OUT="$OUT2"; OFF=0
+start_agent term python3 -c 'import os,sys; os.setsid(); os.execvp(sys.argv[1], sys.argv[1:])'
 send '{"jsonrpc":"2.0","id":1,"method":"session/new","params":{"cwd":"'"$SESSION_CWD"'","mcpServers":[]}}'
 if readline 10; then
     SID2="$(sed -n 's/.*"sessionId":"\([^"]*\)".*/\1/p' <<< "$LINE")"
     sleep 2
     send '{"jsonrpc":"2.0","id":2,"method":"session/prompt","params":{"sessionId":"'"$SID2"'","prompt":[{"type":"text","text":"ACP_SLOW_MARKER"}]}}'
     sleep 3
-    kill -TERM -- "-$AGENT2_PID" 2>/dev/null
+    kill -TERM -- "-$AGENT_PID" 2>/dev/null
     if collect 2 "$_TMP/s8.log" 25; then
         grep -q '"id":2,"result":{"stopReason":"cancelled"' "$_TMP/s8.log" \
-            && green "killpg 后仍收到 cancelled（acp_out 忽略 TERM + drain 走完整取消）" \
+            && green "killpg 后仍收到 cancelled" \
             || red "回包不是 cancelled: $(grep '"id":2' "$_TMP/s8.log" | head -1)"
     else
         red "killpg 后回包丢失"
     fi
-    wait "$AGENT2_PID" 2>/dev/null
+    wait "$AGENT_PID" 2>/dev/null
     [[ $? -eq 0 ]] && green "SIGTERM 后 agent 正常退出（退出码 0）" || red "SIGTERM 后退出码非 0"
-    kill -0 "$AGENT2_PID" 2>/dev/null && kill -9 -- "-$AGENT2_PID" 2>/dev/null
+    AGENT_PID=""
+    { exec 20>&-; } 2>/dev/null
 else
     red "killpg 场景 session/new 无回包"
+fi
+
+# ---------- Native tool events and output-token limit ----------
+if [[ "$AGENT" != *.sh ]]; then
+    start_agent limit
+    send '{"jsonrpc":"2.0","id":1,"method":"session/new","params":{"cwd":"'"$SESSION_CWD"'","mcpServers":[]}}'
+    if collect 1 "$_TMP/limit-new.log" 10; then
+        SID="$(sed -n 's/.*"sessionId":"\([^"]*\)".*/\1/p' <<< "$LINE")"
+        send '{"jsonrpc":"2.0","id":2,"method":"session/prompt","params":{"sessionId":"'"$SID"'","prompt":[{"type":"text","text":"ACP_TOOL_STATUS_MARKER"}]}}'
+        if collect 2 "$_TMP/limit-turn.log" 15 && python3 -c '
+import json, sys
+with open(sys.argv[1], encoding="utf-8") as log:
+    frames = [json.loads(line) for line in log]
+updates = [f["params"]["update"] for f in frames if f.get("method") == "session/update"]
+tool = [u for u in updates if u.get("toolCallId") == "toolu_acp_status"]
+assert [u["status"] for u in tool] == ["in_progress", "failed"], tool
+assert tool[0]["title"].endswith("工...") and len(tool[0]["title"]) == 80, tool[0]["title"]
+assert frames[-1]["result"] == dict(
+    stopReason="max_tokens",
+    usage=dict(inputTokens=20, outputTokens=10, cachedReadTokens=0, cachedWriteTokens=0, totalTokens=30)
+), frames[-1]
+' "$_TMP/limit-turn.log"; then
+            green "ACP 多行工具参数、UTF-8 标题、工具失败与 max_tokens 用量"
+        else
+            red "ACP 工具状态或 max_tokens 回包异常"
+        fi
+    else
+        red "ACP max_tokens 场景 session/new 无回包"
+    fi
+    stop_agent
 fi
 
 echo "═══ 结果: $PASS passed, $FAIL failed ═══"

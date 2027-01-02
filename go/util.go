@@ -341,8 +341,12 @@ func UtilBuildAssistantJSON(text, thinking string, calls []ToolCallInfo) string 
 	fmt.Fprintf(&buf, `{"type":"thinking","thinking":"%s"}`, UtilJSONEscape(thinking))
 	fmt.Fprintf(&buf, `,{"type":"text","text":"%s"}`, UtilJSONEscape(text))
 	for _, tc := range calls {
-		fmt.Fprintf(&buf, `,{"type":"tool_use","id":"%s","name":"%s","input":%s}`,
-			UtilJSONEscape(tc.ID), UtilJSONEscape(tc.Name), tc.Input)
+		fmt.Fprintf(&buf, `,{"type":"tool_use","id":"%s","name":"%s","input":`,
+			UtilJSONEscape(tc.ID), UtilJSONEscape(tc.Name))
+		if err := json.Compact(&buf, []byte(tc.Input)); err != nil {
+			buf.WriteString("{}")
+		}
+		buf.WriteByte('}')
 	}
 	buf.WriteString("]")
 	return buf.String()

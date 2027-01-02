@@ -412,7 +412,7 @@ static char *display_msg_to_event(DisplayMessage *msg) {
         sb_append(&buf, ",\"input\":");
         if (msg->tool_input) {
             /* tool_input 已是 JSON 字符串，直接输出 */
-            sb_append(&buf, msg->tool_input);
+            sb_append_json_line(&buf, msg->tool_input, strlen(msg->tool_input));
         } else {
             sb_append(&buf, "{}");
         }
@@ -425,7 +425,7 @@ static char *display_msg_to_event(DisplayMessage *msg) {
         sb_append_json_string(&buf, msg->tool_name ? msg->tool_name : "");
         sb_append(&buf, ",\"content\":");
         sb_append_json_string(&buf, msg->content ? msg->content : "");
-        sb_append_char(&buf, '}');
+        sb_appendf(&buf, ",\"exit_code\":%d}", msg->tool_exit_code);
         break;
     case DISPLAY_USAGE:
         sb_appendf(&buf,
@@ -1439,6 +1439,11 @@ int agent_loop(Agent *agent, const char *user_input, const char *turn_kind) {
             }
             if (strcmp(accum->stop_reason, "max_tokens") == 0 ||
                 strcmp(accum->stop_reason, "length") == 0) {
+                if (store_event_stream_json_enabled()) {
+                    DisplayMessage *stop = malloc(sizeof(DisplayMessage));
+                    *stop = display_msg_stop(accum->stop_reason);
+                    push_display_event(&agent->paths, agent->display_queue, stop);
+                }
                 DisplayMessage *dm = malloc(sizeof(DisplayMessage));
                 *dm = display_msg_error("Response truncated (max_tokens reached)");
                 push_display_event(&agent->paths, agent->display_queue, dm);

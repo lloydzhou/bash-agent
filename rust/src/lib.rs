@@ -104,6 +104,18 @@ pub mod config {
     }
 
     pub fn apply_provider_defaults(cfg: &mut Config) -> Result<()> {
+        resolve_provider_defaults(cfg)?;
+        if cfg.api_key.is_empty() && cfg.base_url.is_empty() {
+            match cfg.provider.as_str() {
+                "claude" => bail!("no API key. Set ANTHROPIC_API_KEY or use --api-key"),
+                "openai" | "responses" => bail!("no API key. Set OPENAI_API_KEY or use --api-key"),
+                _ => unreachable!(),
+            }
+        }
+        Ok(())
+    }
+
+    pub fn resolve_provider_defaults(cfg: &mut Config) -> Result<()> {
         if let Ok(v) = std::env::var("TOOL_RESULT_MAX_BYTES") {
             if let Ok(n) = v.parse::<usize>() {
                 cfg.tool_result_max_bytes = n;
@@ -244,14 +256,6 @@ pub mod config {
                         cfg.model = "deepseek-v4-flash".to_string();
                     }
                 }
-            }
-        }
-
-        if cfg.api_key.is_empty() && cfg.base_url.is_empty() {
-            match cfg.provider.as_str() {
-                "claude" => bail!("no API key. Set ANTHROPIC_API_KEY or use --api-key"),
-                "openai" | "responses" => bail!("no API key. Set OPENAI_API_KEY or use --api-key"),
-                _ => unreachable!(),
             }
         }
 
@@ -1062,6 +1066,7 @@ pub mod conversation {
         pub tool_args: std::collections::BTreeMap<String, String>,
         pub content: String,
         pub conv_content: String,
+        pub failed: bool,
     }
 
     impl Store {

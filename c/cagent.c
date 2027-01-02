@@ -14,6 +14,7 @@
  *   --output human|stream-json 输出格式
  */
 
+#include "acp.h"
 #include "agent.h"
 #include "msgqueue.h"
 #include "readline.h"
@@ -28,6 +29,7 @@
 #include <signal.h>
 #include <unistd.h>
 #include <termios.h>
+#include <sys/stat.h>
 
 static void usage(const char *prog) {
     fprintf(stderr, "Usage: %s [options] [prompt]\n", prog);
@@ -43,6 +45,7 @@ static void usage(const char *prog) {
     fprintf(stderr, "  --vision [on]             Native PNG attachments (default: off; AGENT_VISION)\n");
     fprintf(stderr, "  --verbose                  Verbose logging\n");
     fprintf(stderr, "  --output human|stream-json Output format\n");
+    fprintf(stderr, "  --acp                      Serve Agent Client Protocol over stdin/stdout\n");
     fprintf(stderr, "  -h, --help                 Show this help\n");
     fprintf(stderr, "Environment:\n");
     fprintf(stderr, "  *_API_KEY               API key (ANTHROPIC / OPENAI / DEEPSEEK auto-detected)\n");
@@ -69,6 +72,32 @@ static void crash_handler(int sig) {
     _exit(128 + sig); /* 理论上不会到达 */
 }
 
+/* Resolve the executable before an ACP turn changes the working directory. */
+static char *acp_executable(const char *program) {
+    if (strchr(program, '/')) return realpath(program, NULL);
+    const char *env_path = getenv("PATH");
+    char *path = util_strdup(env_path ? env_path : "/usr/bin:/bin");
+    char *rest = path;
+    char *dir, *resolved = NULL;
+    while (!resolved && (dir = strsep(&rest, ":"))) {
+        char *candidate = util_path_join(*dir ? dir : ".", program);
+        struct stat info;
+        if (stat(candidate, &info) == 0 && S_ISREG(info.st_mode) && access(candidate, X_OK) == 0) {
+            resolved = realpath(candidate, NULL);
+        }
+        free(candidate);
+    }
+    free(path);
+    return resolved;
+}
+
+static volatile int *acp_interrupted;
+
+static void acp_interrupt(int sig) {
+    (void)sig;
+    *acp_interrupted = 1;
+}
+
 int main(int argc, char *argv[]) {
     srand((unsigned int)time(NULL) ^ (unsigned int)getpid());
     /* 默认值 */
@@ -91,7 +120,15 @@ int main(int argc, char *argv[]) {
     int force_interactive = 0;
     int verbose = 0;
     int do_print = 0;
+    int do_list = 0;
     const char *prompt = NULL;
+    int acp = 0;
+    int acp_worker = argc > 1 ? acp_worker_arg(argv[argc - 1]) : 0;
+    if (acp_worker < 0) {
+        fprintf(stderr, "Error: invalid ACP worker lock\n");
+        return 1;
+    }
+    if (acp_worker) argc--;
 
     /* Skills */
     #define MAX_SKILLS 32
@@ -108,12 +145,16 @@ int main(int argc, char *argv[]) {
             api_key = argv[++i];
         } else if (strcmp(argv[i], "--base-url") == 0 && i + 1 < argc) {
             base_url = argv[++i];
+        } else if (strcmp(argv[i], "--acp") == 0) {
+            acp = 1;
         } else if (strcmp(argv[i], "--session") == 0) {
             if (i + 1 < argc && argv[i+1][0] != '-') {
                 session_id = argv[++i];
             } else {
                 session_id = ""; /* auto-generate */
             }
+        } else if (strncmp(argv[i], "--session=", 10) == 0) {
+            session_id = argv[i] + 10;
         } else if (strcmp(argv[i], "--continue") == 0) {
             do_continue = 1;
         } else if (strcmp(argv[i], "--fork") == 0) {
@@ -154,21 +195,7 @@ int main(int argc, char *argv[]) {
         } else if (strcmp(argv[i], "--tool-timeout") == 0 && i + 1 < argc) {
             tool_timeout_str = argv[++i];
         } else if (strcmp(argv[i], "--list-sessions") == 0) {
-            char list_cwd[4096];
-            getcwd(list_cwd, sizeof(list_cwd));
-            const char *list_env_h = util_env("BASH_AGENT_HOME", NULL);
-            const char *list_h = (list_env_h && list_env_h[0]) ? list_env_h : util_env("HOME", util_home_dir());
-            StrBuf list_rows;
-            sb_init(&list_rows);
-            int list_count = store_session_list_rows(list_h, list_cwd, &list_rows);
-            if (list_count > 0) {
-                printf("%-40s %-16s %s\n", "NAME", "MODIFIED", "PREVIEW");
-                fputs(list_rows.data, stdout);
-            } else {
-                printf("No sessions found.\n");
-            }
-            sb_free(&list_rows);
-            return 0;
+            do_list = 1;
         } else if (strcmp(argv[i], "-h") == 0 || strcmp(argv[i], "--help") == 0) {
             usage(argv[0]);
             return 0;
@@ -178,6 +205,29 @@ int main(int argc, char *argv[]) {
     }
 
     if (do_print) output_fmt = "stream-json";
+
+    if (acp && !acp_worker && (do_fork || force_interactive || do_list || prompt)) {
+        fprintf(stderr, "--acp expects session and prompt settings from the client\n");
+        return 2;
+    }
+
+    if (do_list) {
+        char list_cwd[4096];
+        getcwd(list_cwd, sizeof(list_cwd));
+        const char *list_env_h = util_env("BASH_AGENT_HOME", NULL);
+        const char *list_h = (list_env_h && list_env_h[0]) ? list_env_h : util_env("HOME", util_home_dir());
+        StrBuf list_rows;
+        sb_init(&list_rows);
+        int list_count = store_session_list_rows(list_h, list_cwd, &list_rows);
+        if (list_count > 0) {
+            printf("%-40s %-16s %s\n", "NAME", "MODIFIED", "PREVIEW");
+            fputs(list_rows.data, stdout);
+        } else {
+            printf("No sessions found.\n");
+        }
+        sb_free(&list_rows);
+        return 0;
+    }
 
     /* 校验 --max-context（在 API key 检查之前，与 bash 版一致） */
     if (max_context_str) {
@@ -219,7 +269,8 @@ int main(int argc, char *argv[]) {
         }
     }
 
-    if (!effective_api_key[0] && !effective_base_url[0]) {
+    int auth_missing = !effective_api_key[0] && !effective_base_url[0];
+    if ((!acp || acp_worker) && auth_missing) {
         fprintf(stderr, "Error: no API key. Set %s_API_KEY or use --api-key\n",
                 (strcmp(provider, "openai") == 0 || strcmp(provider, "responses") == 0) ? "OPENAI" : "ANTHROPIC");
         return 1;
@@ -250,6 +301,36 @@ int main(int argc, char *argv[]) {
     getcwd(cwd, sizeof(cwd));
     const char *env_home = util_env("BASH_AGENT_HOME", NULL);
     const char *home = (env_home && env_home[0]) ? env_home : util_env("HOME", util_home_dir());
+
+    if (acp && !acp_worker) {
+        char *exe = acp_executable(argv[0]);
+        int status = 1;
+        if (exe) {
+            status = acp_run(exe, (const char *const *)argv + 1, (size_t)argc - 1,
+                             effective_model, home, "cagent", auth_missing);
+        } else {
+            fprintf(stderr, "Error: could not resolve cagent executable\n");
+        }
+        free(exe);
+        free(effective_model);
+        free(effective_api_key);
+        free(effective_base_url);
+        free(effective_session);
+        return status;
+    }
+
+    StrBuf acp_prompt;
+    sb_init(&acp_prompt);
+    if (acp_worker) {
+        char chunk[8192];
+        size_t n;
+        while ((n = fread(chunk, 1, sizeof(chunk), stdin)) != 0) sb_appendn(&acp_prompt, chunk, n);
+        if (ferror(stdin)) {
+            fprintf(stderr, "Error: could not read ACP prompt\n");
+            return 1;
+        }
+        prompt = acp_prompt.data;
+    }
 
     /* 判断交互模式 */
     /* --goal 且未提供 prompt（stdin 是终端）时，以 goal 作为初始任务（对齐 bash 版） */
@@ -321,6 +402,12 @@ int main(int argc, char *argv[]) {
     if (!agent) {
         fprintf(stderr, "Error: failed to create agent\n");
         return 1;
+    }
+    if (acp_worker) {
+        struct sigaction interrupt = {.sa_handler = acp_interrupt};
+        sigemptyset(&interrupt.sa_mask);
+        acp_interrupted = &agent->interrupted;
+        sigaction(SIGINT, &interrupt, NULL);
     }
     agent->verbose = verbose;
     agent->output_format = (strcmp(output_fmt, "stream-json") == 0) ? 1 : 0;
@@ -464,6 +551,8 @@ int main(int argc, char *argv[]) {
     }
 
     /* 清理 */
+    sb_free(&acp_prompt);
+    if (acp_worker) signal(SIGINT, SIG_DFL);
     agent_destroy(agent);
     mq_destroy(&input_queue);
     mq_destroy(&display_queue);

@@ -6,6 +6,7 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"io"
 	"os"
 	"os/signal"
 	"path/filepath"
@@ -13,6 +14,7 @@ import (
 	"syscall"
 
 	agent "github.com/lloyd/claude-code/bash-agent/go2"
+	"github.com/lloyd/claude-code/bash-agent/go2/acp"
 	"github.com/lloyd/claude-code/bash-agent/go2/linenoise"
 )
 
@@ -57,6 +59,7 @@ func main() {
 		cont         bool
 		fork         bool
 		listSessions bool
+		acpMode      bool
 		verbose      bool
 		interactive  bool
 		effort       string
@@ -88,6 +91,7 @@ func main() {
 	flag.BoolVar(&verbose, "verbose", false, "Verbose mode")
 	flag.BoolVar(&verbose, "v", false, "Verbose mode (shorthand)")
 	flag.BoolVar(&interactive, "interactive", false, "Interactive mode (REPL)")
+	flag.BoolVar(&acpMode, "acp", false, "Serve Agent Client Protocol over stdin/stdout")
 	flag.BoolVar(&interactive, "i", false, "Interactive mode (shorthand)")
 
 	flag.Usage = func() {
@@ -111,12 +115,38 @@ Examples:
 `)
 	}
 
-	if err := flag.CommandLine.Parse(normalizeSessionArgs(os.Args[1:])); err != nil {
+	args := os.Args[1:]
+	var acpWorker bool
+	if len(args) > 0 {
+		var err error
+		acpWorker, err = acp.WorkerArg(args[len(args)-1])
+		if err != nil {
+			fmt.Fprintln(os.Stderr, "Error: invalid ACP worker lock")
+			os.Exit(1)
+		}
+		if acpWorker {
+			args = args[:len(args)-1]
+		}
+	}
+	if err := flag.CommandLine.Parse(normalizeSessionArgs(args)); err != nil {
 		os.Exit(2)
 	}
 
 	// 收集位置参数作为 prompt
 	userInput := strings.Join(flag.Args(), " ")
+
+	if acpMode && !acpWorker && (len(flag.Args()) > 0 || fork || interactive || listSessions) {
+		fmt.Fprintln(os.Stderr, "--acp expects session and prompt settings from the client")
+		os.Exit(2)
+	}
+	if acpWorker {
+		prompt, err := io.ReadAll(os.Stdin)
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "Error: read ACP prompt: %v\n", err)
+			os.Exit(1)
+		}
+		userInput = string(prompt)
+	}
 
 	// --print → stream-json
 	if printMode {
@@ -211,7 +241,18 @@ Examples:
 	if home == "" {
 		home = os.Getenv("HOME")
 	}
+	if acpMode && !acpWorker {
+		if len(args) > 0 && args[len(args)-1] == "--" {
+			args = args[:len(args)-1]
+		}
+		os.Exit(acp.Run(args, cfg.Model, home, cfg.APIKey == "" && cfg.BaseURL == ""))
+	}
 	cwd, _ := os.Getwd()
+	if acpWorker {
+		if physical, err := filepath.EvalSymlinks(cwd); err == nil {
+			cwd = physical
+		}
+	}
 	store := agent.NewFileStore(home, cwd)
 
 	// --list-sessions 不需要 API key（对齐 bash/rust/c）

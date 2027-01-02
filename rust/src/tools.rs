@@ -50,6 +50,15 @@ pub struct TodoArg {
 
 impl Runner {
     pub fn dispatch(&self, name: &str, input: &Value) -> Result<String> {
+        self.dispatch_with_status(name, input, &mut false)
+    }
+
+    pub(crate) fn dispatch_with_status(
+        &self,
+        name: &str,
+        input: &Value,
+        failed: &mut bool,
+    ) -> Result<String> {
         match name {
             "Read" => {
                 #[derive(Deserialize)]
@@ -93,7 +102,7 @@ impl Runner {
                     timeout: Option<u64>,
                 }
                 let args: Args = serde_json::from_value(input.clone())?;
-                self.bash(&args.command, args.timeout)
+                self.bash(&args.command, args.timeout, failed)
             }
             "Glob" => {
                 #[derive(Deserialize)]
@@ -289,7 +298,7 @@ impl Runner {
         Ok(())
     }
 
-    fn bash(&self, command: &str, timeout_secs: Option<u64>) -> Result<String> {
+    fn bash(&self, command: &str, timeout_secs: Option<u64>, failed: &mut bool) -> Result<String> {
         if command.trim().is_empty() {
             bail!("no command provided");
         }
@@ -380,7 +389,7 @@ impl Runner {
         let mut timed_out = false;
         match wait_child_or_cancel(child.id(), self.cancel_fd, timeout) {
             Ok(WaitResult::Exited) => {
-                let _ = child.try_wait(); // reap
+                *failed = !child.wait()?.success();
             }
             Ok(WaitResult::Cancel) => {
                 timed_out = true; // 标记为截断
@@ -420,6 +429,7 @@ impl Runner {
         }
 
         if timed_out {
+            *failed = true;
             out.push_str(&format!(
                 "\n[... truncated, command timed out after {} seconds ...]",
                 timeout.as_secs()
@@ -1014,7 +1024,7 @@ pub fn tool_edit(
 }
 
 pub fn tool_bash(runner: &Runner, command: &str, timeout_secs: Option<u64>) -> Result<String> {
-    runner.bash(command, timeout_secs)
+    runner.bash(command, timeout_secs, &mut false)
 }
 
 pub fn tool_glob(runner: &Runner, pattern: &str, path: &str) -> Result<String> {

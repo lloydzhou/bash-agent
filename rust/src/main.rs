@@ -1,7 +1,10 @@
 use anyhow::{Result, anyhow, bail};
-use std::io::IsTerminal;
 use rustagent::agent::agent_run;
-use rustagent::config::{Config, OutputFormat, apply_provider_defaults, parse_size_bytes};
+use rustagent::config::{
+    Config, OutputFormat, apply_provider_defaults, parse_size_bytes, resolve_provider_defaults,
+};
+use std::io::{IsTerminal, Read};
+mod acp;
 use rustagent::store;
 use rustagent::util::format_system_time;
 use std::path::Path;
@@ -14,7 +17,10 @@ fn main() {
 
     if let Err(err) = run() {
         // 已由 display 层显示的错误（DisplayedError）不再重复打印，仅保持非零退出码
-        if err.downcast_ref::<rustagent::agent::DisplayedError>().is_none() {
+        if err
+            .downcast_ref::<rustagent::agent::DisplayedError>()
+            .is_none()
+        {
             eprintln!("Error: {err}");
         }
         std::process::exit(1);
@@ -22,7 +28,15 @@ fn main() {
 }
 
 fn run() -> Result<()> {
-    let mut cfg = match parse_args(std::env::args().skip(1).collect()) {
+    let mut args: Vec<_> = std::env::args().skip(1).collect();
+    let acp_worker = match args.last() {
+        Some(arg) => acp::worker_arg(arg)?,
+        None => false,
+    };
+    if acp_worker {
+        args.pop();
+    }
+    let (mut cfg, acp_mode) = match parse_args(&args) {
         Ok(cfg) => cfg,
         Err(err) if err.to_string() == "__HELP__" => {
             print_usage();
@@ -36,6 +50,22 @@ fn run() -> Result<()> {
             .or_else(|_| std::env::var("HOME"))
             .unwrap_or_else(|_| String::from(".")),
     );
+
+    if acp_mode && !acp_worker {
+        if cfg.fork || cfg.interactive || cfg.list_sessions || !cfg.prompt.is_empty() {
+            bail!("--acp expects session and prompt settings from the client");
+        }
+        resolve_provider_defaults(&mut cfg)?;
+        return acp::run(
+            &args,
+            &cfg.model,
+            &home,
+            cfg.api_key.is_empty() && cfg.base_url.is_empty(),
+        );
+    }
+    if acp_worker {
+        std::io::stdin().read_to_string(&mut cfg.prompt)?;
+    }
 
     if cfg.list_sessions {
         list_sessions(&home, &cwd)?;
@@ -51,8 +81,9 @@ fn run() -> Result<()> {
     agent_run(cfg, cwd, home)
 }
 
-fn parse_args(args: Vec<String>) -> Result<Config> {
+fn parse_args(args: &[String]) -> Result<(Config, bool)> {
     let mut cfg = Config::default();
+    let mut acp_mode = false;
     let mut i = 0usize;
 
     while i < args.len() {
@@ -117,6 +148,10 @@ fn parse_args(args: Vec<String>) -> Result<Config> {
                 };
                 i += 2;
             }
+            "--acp" => {
+                acp_mode = true;
+                i += 1;
+            }
             "--print" => {
                 cfg.output_format = OutputFormat::StreamJson;
                 i += 1;
@@ -164,6 +199,11 @@ fn parse_args(args: Vec<String>) -> Result<Config> {
             "-h" | "--help" => {
                 return Err(anyhow!("__HELP__"));
             }
+            _ if arg.starts_with("--session=") => {
+                cfg.session_mode = true;
+                cfg.session_id = arg["--session=".len()..].to_string();
+                i += 1;
+            }
             _ => {
                 if arg.starts_with('-') {
                     bail!("unknown option: {arg}");
@@ -174,7 +214,7 @@ fn parse_args(args: Vec<String>) -> Result<Config> {
         }
     }
 
-    Ok(cfg)
+    Ok((cfg, acp_mode))
 }
 
 fn require_value(args: &[String], i: usize) -> Result<String> {
@@ -208,6 +248,7 @@ fn print_usage() {
     println!("  --api-key KEY           API key (default from env)");
     println!("  --base-url URL          Override API base URL");
     println!("  --output-format FMT     Output format: human | stream-json");
+    println!("  --acp                   Serve Agent Client Protocol over stdin/stdout");
     println!("  --print                 Alias for --output-format stream-json");
     println!("  --session [NAME]        Use named session");
     println!("  --vision [on]           Native PNG attachments (default: off; AGENT_VISION)");

@@ -1620,6 +1620,7 @@ impl Agent {
                                 break;
                             }
                             // Async bash 拦截：在 dispatch 之前检查
+                            let mut failed = false;
                             let mut output = if call.name == "Bash"
                                 && call
                                     .fields
@@ -1674,14 +1675,21 @@ impl Agent {
                                 });
                                 format!("Async task started: task_id={}", task_id)
                             } else {
-                                let dispatch_result = runner.dispatch(&call.name, &call.input_json);
+                                let dispatch_result = runner.dispatch_with_status(
+                                    &call.name,
+                                    &call.input_json,
+                                    &mut failed,
+                                );
                                 if self.is_interrupted() {
                                     stop = "interrupted".to_string();
                                     break;
                                 }
                                 match dispatch_result {
                                     Ok(v) => v,
-                                    Err(e) => format!("Error: {e}"),
+                                    Err(e) => {
+                                        failed = true;
+                                        format!("Error: {e}")
+                                    }
                                 }
                             };
                             output =
@@ -1741,6 +1749,7 @@ impl Agent {
                                     .collect(),
                                 content: output.clone(),
                                 conv_content,
+                                failed,
                             };
                             self.queue_display_event(DisplayEvent::ToolResult(
                                 tool_result.clone(),
@@ -1901,6 +1910,7 @@ impl Agent {
                     "tool_use_id": result.tool_use_id,
                     "name": result.tool_name,
                     "content": result.content,
+                    "is_error": result.failed,
                 }))?;
             }
             DisplayEvent::UserMessage(_) => {}
@@ -2504,6 +2514,7 @@ impl Agent {
                 tool_args: std::collections::BTreeMap::new(),
                 content: fields.get("content").copied().unwrap_or("").to_string(),
                 conv_content: String::new(),
+                failed: false,
             }),
             "USER_MESSAGE" => {
                 DisplayEvent::UserMessage(fields.get("content").copied().unwrap_or("").to_string())

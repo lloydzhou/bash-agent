@@ -121,29 +121,22 @@ fn resolve_latest_session(home: &Path, cwd: &Path) -> Option<String> {
 /// --continue      → 扫描项目目录找最近 session
 /// 都没有           → None（首次 session_start 后动态设置）
 fn resolve_events_path(args: &[String], home: &Path, cwd: &Path) -> Option<PathBuf> {
-    for i in 0..args.len() {
-        if args[i] == "--session"
-            && let Some(sid) = args.get(i + 1)
-            && !sid.starts_with('-')
-        {
-            return Some(events_path_for(home, cwd, sid));
-        }
-    }
-    if args.iter().any(|a| a == "--continue") {
-        let sid = resolve_latest_session(home, cwd)?;
-        return Some(events_path_for(home, cwd, &sid));
-    }
-    None
+    resolve_resume_target(args, home, cwd).map(|sid| events_path_for(home, cwd, &sid))
 }
 
 /// ACP 模式解析握手目标：给 --session 直接取该会话；--continue 取最近会话；否则 None（走 session/new）。
 ///
 /// --session 在 ACP 模式下的双重语义（P2-15，当前自洽但机制不同）：
-/// 1) 原样透传给 agent 命令行（agent.sh 设 SESSION_ID 并在启动时初始化会话）；
+/// 1) 原样透传给 agent 命令行（保留 Bash 启动行为）；
 /// 2) webagent 另用它做 resume 决策：握手先试 session/resume(target)，失败退 session/new。
 /// resume 走 JSON-RPC、透传走 argv，二者共用同一 id 才保持一致；改动任一侧需评估另一侧。
 fn resolve_resume_target(args: &[String], home: &Path, cwd: &Path) -> Option<String> {
     for i in 0..args.len() {
+        if let Some(sid) = args[i].strip_prefix("--session=")
+            && !sid.is_empty()
+        {
+            return Some(sid.to_string());
+        }
         if args[i] == "--session" {
             if let Some(sid) = args.get(i + 1) {
                 if !sid.starts_with('-') {

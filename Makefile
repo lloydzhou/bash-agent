@@ -71,7 +71,7 @@ test-go-e2e: build-go
 	AGENT=./dist/goagent bash tests/test.sh
 
 test-rust:
-	cd rust && cargo check
+	cargo check --manifest-path rust/Cargo.toml
 	cargo test --manifest-path rust/Cargo.toml native_file_mode_guard_matches_bash
 
 test-rust-e2e: build-rust
